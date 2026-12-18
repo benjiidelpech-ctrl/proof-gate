@@ -1,0 +1,309 @@
+'use strict';
+// Tests for the proof-gate hook. Run: bash test/run.sh
+// Git repos and state live in a temp dir; no network, no real session state.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync, execFileSync } = require('node:child_process');
+
+const SCRIPT = path.join(__dirname, '..', 'scripts', 'proof-gate.cjs');
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-gate-test-'));
+const STATE = path.join(ROOT, 'state');
+let seq = 0;
+const timings = [];
+
+function git(cwd, ...a) { return execFileSync('git', a, { cwd, encoding: 'utf8' }); }
+function mkRepo(file = 'a.py') {
+  const d = path.join(ROOT, 'repo' + (++seq));
+  fs.mkdirSync(d, { recursive: true });
+  git(d, 'init', '-q');
+  git(d, 'config', 'user.email', 't@t'); git(d, 'config', 'user.name', 't');
+  fs.writeFileSync(path.join(d, file), 'x = 1\n');
+  fs.writeFileSync(path.join(d, 'notes.md'), '# n\n');
+  git(d, 'add', file, 'notes.md'); git(d, 'commit', '-q', '-m', 'init');
+  return fs.realpathSync(d);
+}
+function run(input, { raw, env } = {}) {
+  const t0 = process.hrtime.bigint();
+  const r = spawnSync('node', [SCRIPT], {
+    input: raw !== undefined ? raw : JSON.stringify(input),
+    encoding: 'utf8',
+    env: { ...process.env, PROOF_GATE_STATE_DIR: STATE, ...(env || {}) },
+  });
+  timings.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+const sid = () => 'sess-' + (++seq);
+function edit(s, repo, file, content) {
+  const p = path.join(repo, file);
+  fs.writeFileSync(p, content === undefined ? '# edit ' + Math.random() + '\n' : content);
+  return run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Edit', tool_input: { file_path: p } });
+}
+function bash(s, repo, command, stdout = 'OK', extra = {}) {
+  return run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Bash',
+    tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false, ...extra } });
+}
+function transcript(msg) {
+  const f = path.join(ROOT, 't' + (++seq) + '.jsonl');
+  fs.writeFileSync(f, JSON.stringify({ type: 'user', message: { role: 'user', content: 'go' } }) + '\n' +
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: msg }] } }) + '\n');
+  return f;
+}
+function stop(s, repo, msg, extra = {}) {
+  return run({ hook_event_name: 'Stop', session_id: s, cwd: repo, transcript_path: transcript(msg), stop_hook_active: false, ...extra });
+}
+const blocked = (r) => r.status === 0 && r.stdout.trim() && JSON.parse(r.stdout).decision === 'block';
+const passed = (r) => r.status === 0 && !r.stdout.trim();
+const CLAIM = 'Fixed the bug, all tests pass.';
+
+test('session without edits: passes', () => {
+  const s = sid(), repo = mkRepo();
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('docs-only edit: passes and creates no state', () => {
+  const s = sid(), repo = mkRepo();
+  const r = edit(s, repo, 'notes.md');
+  assert.strictEqual(r.stdout.trim(), '');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('code edit + claim without proof: blocks with a complete reason', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const st = stop(s, repo, CLAIM);
+  assert.ok(blocked(st));
+  const reason = JSON.parse(st.stdout).reason;
+  assert.ok(reason.includes(repo));
+  assert.match(reason, /a\.py/);
+  assert.match(reason, /no passing test run/i);
+  assert.match(reason, /BLOCKED/);
+});
+test('code edit + passing run + claim: passes', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'python3 -m pytest -q', '3 passed in 0.1s');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('proof recorded via `cd <repo> && runner` from another cwd', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, os.tmpdir(), `cd ${repo} && python3 test_a.py`, 'OK');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('edit AFTER the proof: blocks and names the stale proof', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest', '3 passed');
+  edit(s, repo, 'a.py', 'x = 3\n');
+  const st = stop(s, repo, CLAIM);
+  assert.ok(blocked(st));
+  assert.match(JSON.parse(st.stdout).reason, /code changed since/);
+});
+test('commit after the proof (same code tree): passes', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest', '3 passed');
+  git(repo, 'add', 'a.py'); git(repo, 'commit', '-q', '-m', 'fix');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('failed run (PostToolUseFailure) does not count', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  run({ hook_event_name: 'PostToolUseFailure', session_id: s, cwd: repo, tool_name: 'Bash',
+    tool_input: { command: 'pytest' }, error: 'Exit code 1\nFAILED a.py' });
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+test('explicit non-zero rc in tool_response does not count', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest', '1 failed', { exit_code: 1 });
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+test('interrupted run does not count', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest', '3 passed', { interrupted: true });
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+test('background run does not count', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Bash',
+    tool_input: { command: 'pytest', run_in_background: true }, tool_response: { stdout: 'started', stderr: '' } });
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+for (const cmd of ['pytest || true', 'pytest; true', 'pytest; exit 0', 'pytest | tail -5', 'pytest || echo fail',
+  'echo "PASS"', 'echo pytest', 'pytest; echo done', 'python3 -m pytest 2>&1 | tee out.log', 'ls tests', 'cat go.mod', 'go build ./...', 'cargo build']) {
+  test(`neutralised or non-runner does not count: ${cmd}`, () => {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, '3 passed\nPASS');
+    assert.ok(blocked(stop(s, repo, CLAIM)));
+  });
+}
+test('pipe with pipefail counts', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'set -o pipefail; pytest | tail -5', '3 passed');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+test('`runner; echo "rc=$?"` counts only when the output shows rc=0', () => {
+  let s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q; echo "rc=$?"', '3 passed\nrc=0');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+  s = sid(); repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q; echo "rc=$?"', '1 failed\nrc=1');
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+  s = sid(); repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q; echo "rc=$?"', '3 passed');
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+for (const o of ['Ran 0 tests in 0.000s\n\nOK', 'collected 0 items', 'no tests ran in 0.01s', '> Task :x:test NO-SOURCE', 'Found 0 tests',
+  'running 0 tests', 'Tests run: 0, Failures: 0', '0 examples, 0 failures', '?   \tpkg\t[no test files]']) {
+  test(`zero tests executed does not count: ${o.split('\n')[0]}`, () => {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, 'pytest', o);
+    assert.ok(blocked(stop(s, repo, CLAIM)));
+  });
+}
+test('"10 tests" does not trigger the zero-test guard', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'python3 -m unittest test_x', 'Ran 10 tests in 0.1s\n\nOK');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+for (const cmd of ['pytest -q', 'python3 -m pytest', 'python3 -m unittest -v test_x', 'python3 test_x.py', 'uv run pytest', 'uvx pytest scripts', 'tox',
+  'npm test', 'npm run test', 'pnpm test', 'yarn test', 'bun test', 'npx vitest run', 'npx jest', 'node --test', 'deno test',
+  'go test ./...', 'cargo test', 'cargo nextest run', 'mvn test', 'mvn -q verify', './gradlew test', './gradlew :app:check', './gradlew :app:feature:test --tests "X"',
+  'bundle exec rspec', 'rspec', 'rake test', 'phpunit', 'composer test', 'vendor/bin/phpunit', 'dotnet test', 'swift test', 'ctest', 'mix test',
+  'make test', 'make check', 'make fast', 'bash test/run.sh', 'FOO=1 pytest -q', 'cd sub && go test ./...']) {
+  test(`runner recognised: ${cmd}`, () => {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, 'Ran 4 tests\nok  pkg 0.1s\nOK');
+    assert.ok(passed(stop(s, repo, CLAIM)));
+  });
+}
+for (const cmd of ['./gradlew build -x test', 'mvn package -DskipTests', 'mvn test -Dmaven.test.skip=true', 'bash x.sh', 'make build', 'npm install', 'npm run build', 'cat test/run.sh']) {
+  test(`not a proof: ${cmd}`, () => {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, 'BUILD SUCCESSFUL');
+    assert.ok(blocked(stop(s, repo, CLAIM)));
+  });
+}
+test('go: ok line next to a [no test files] package counts', () => {
+  const s = sid(), repo = mkRepo('main.go');
+  edit(s, repo, 'main.go', 'package main\n');
+  bash(s, repo, 'go test ./...', '?   \tpkg/a\t[no test files]\nok  \tpkg/b\t0.01s');
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+for (const f of ['main.go', 'lib.rs', 'app.rb', 'index.php', 'Program.cs', 'App.swift', 'x.c', 'x.cpp', 'x.h', 'x.kt', 'X.java', 'x.ts', 'x.tsx', 'x.js']) {
+  test(`code extension tracked: ${f}`, () => {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, f, '// edit\n');
+    assert.ok(blocked(stop(s, repo, CLAIM)));
+  });
+}
+test('BLOCKED + cause: passes', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(passed(stop(s, repo, 'Done, partly. BLOCKED: the test needs a database that is not running here.')));
+});
+test('BLOCKED without a cause: does not pass', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(blocked(stop(s, repo, 'Done. BLOCKED')));
+});
+test('stop_hook_active: passes (no loop)', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(passed(stop(s, repo, CLAIM, { stop_hook_active: true })));
+});
+test('message without a claim: passes', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(passed(stop(s, repo, 'I am reading the next file. Should I run the tests first?')));
+});
+test('SubagentStop: same check', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(blocked(run({ hook_event_name: 'SubagentStop', session_id: s, cwd: repo, transcript_path: transcript(CLAIM), stop_hook_active: false })));
+});
+test('last_assistant_message from the harness is used', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(blocked(run({ hook_event_name: 'Stop', session_id: s, cwd: repo, last_assistant_message: CLAIM, stop_hook_active: false })));
+});
+test('two concurrent sessions: separate state', () => {
+  const repo = mkRepo(), s1 = sid(), s2 = sid();
+  edit(s1, repo, 'a.py', 'x = 2\n');
+  assert.ok(passed(stop(s2, repo, CLAIM)), 's2 has no edits');
+  assert.ok(blocked(stop(s1, repo, CLAIM)), 's1 blocks');
+  assert.ok(fs.existsSync(path.join(STATE, s1 + '.json')));
+  assert.ok(!fs.existsSync(path.join(STATE, s2 + '.json')));
+});
+test('invalid JSON: exit 0 + stderr', () => {
+  const r = run(null, { raw: '{not json' });
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout.trim(), '');
+  assert.match(r.stderr, /proof-gate/);
+});
+test('repo deleted meanwhile: passes + stderr', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  fs.rmSync(repo, { recursive: true, force: true });
+  const r = stop(s, repo, CLAIM);
+  assert.ok(passed(r));
+  assert.match(r.stderr, /proof-gate/);
+});
+test('corrupt state: passes + stderr', () => {
+  const s = sid(), repo = mkRepo();
+  fs.mkdirSync(STATE, { recursive: true });
+  fs.writeFileSync(path.join(STATE, s + '.json'), '{corrupt');
+  const r = stop(s, repo, CLAIM);
+  assert.ok(passed(r));
+  assert.match(r.stderr, /proof-gate/);
+});
+test('state dir falls back to CLAUDE_PLUGIN_DATA', () => {
+  const d = path.join(ROOT, 'plugin-data'), s = sid(), repo = mkRepo();
+  const env = { PROOF_GATE_STATE_DIR: '', CLAUDE_PLUGIN_DATA: d };
+  const p = path.join(repo, 'a.py'); fs.writeFileSync(p, 'x = 5\n');
+  run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Write', tool_input: { file_path: p } }, { env });
+  assert.ok(fs.existsSync(path.join(d, s + '.json')));
+});
+test('file outside a git repo: ignored', () => {
+  const s = sid(), d = fs.mkdtempSync(path.join(ROOT, 'nogit-'));
+  const p = path.join(d, 'x.py'); fs.writeFileSync(p, 'x=1\n');
+  const r = run({ hook_event_name: 'PostToolUse', session_id: s, cwd: d, tool_name: 'Write', tool_input: { file_path: p } });
+  assert.strictEqual(r.stdout.trim(), '');
+  assert.ok(passed(stop(s, d, CLAIM)));
+});
+test('static check: Python syntax error is reported on edit', () => {
+  const s = sid(), repo = mkRepo();
+  const r = edit(s, repo, 'a.py', 'def (:\n');
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /static check failed/i);
+});
+test('claim patterns: positives', () => {
+  const { announces } = require(SCRIPT);
+  for (const ok of ['Done.', 'All done, tests pass.', 'Fixed the bug.', "I've fixed it.", 'I fixed the parser.', 'All tests pass.', 'The tests are green.',
+    'Tests are now passing.', 'Ready to merge.', 'This is ready to merge.', 'The PR is ready.', 'Completed the refactor.', 'Everything passes.',
+    '\u2705 implemented', 'The bug is now fixed.', "I'm done."]) assert.ok(announces(ok), ok);
+});
+test('claim patterns: negatives (no false positives)', () => {
+  const { announces } = require(SCRIPT);
+  for (const ko of ['what needs to be done', 'Once it is fixed we can merge.', 'I will fix this next.', 'The tests did not pass.', 'Tests are not passing yet.',
+    'Should I run the tests?', 'Let me look at the file.', 'The done flag is set in config.', 'The remaining work is still to be done.', 'Here is the plan.',
+    'I need to fix the failing test.', 'fixed point theory', 'If the tests pass we can ship.', "The build isn't green yet.", 'What is done so far?'])
+    assert.ok(!announces(ko), ko);
+});
+test.after(() => {
+  const s = [...timings].sort((x, y) => x - y);
+  console.log(`# hook invocations: n=${s.length} median=${s[Math.floor(s.length / 2)].toFixed(0)} ms max=${s[s.length - 1].toFixed(0)} ms (node spawn included)`);
+  fs.rmSync(ROOT, { recursive: true, force: true });
+});

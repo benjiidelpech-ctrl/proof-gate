@@ -1,0 +1,12 @@
+{
+  "name": "runtally",
+  "description": "Small Claude Code tools that check claims against evidence.",
+  "owner": { "name": "benjiidelpech-ctrl" },
+  "plugins": [
+    {
+      "name": "proof-gate",
+      "source": "./",
+      "description": "Stops Claude Code from saying done before the tests passed."
+    }
+  ]
+}

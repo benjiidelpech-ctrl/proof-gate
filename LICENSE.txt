@@ -1,0 +1,1 @@
+Copyright 2026 Benjamin Delpech. All rights reserved. You may use this edition for personal and commercial work free of charge. No resale or redistribution of the software. Your reports are yours. Statutory rights remain unaffected. Support: https://github.com/benjiidelpech-ctrl/proof-gate/issues

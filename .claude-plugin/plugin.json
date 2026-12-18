@@ -1,0 +1,9 @@
+{
+  "name": "proof-gate",
+  "version": "1.0.0",
+  "description": "Stops Claude Code from saying done before the tests passed: blocks a completion claim unless a test run exited 0 after the last code edit.",
+  "author": { "name": "benjiidelpech-ctrl" },
+  "homepage": "https://github.com/benjiidelpech-ctrl/proof-gate",
+  "repository": "https://github.com/benjiidelpech-ctrl/proof-gate",
+  "keywords": ["hooks", "tests", "verification", "claude-code"]
+}
