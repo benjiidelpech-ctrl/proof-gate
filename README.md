@@ -32,6 +32,57 @@ Real output of the hook, produced by `bash test/demo.sh` (it feeds the hook the 
 
 Step 3 is the point: after the edit, `pytest` exited 0, so the same claim goes through. Step 4: one more edit after the green run makes that proof stale, so the claim is blocked again. Step 5: `BLOCKED` followed by a cause is accepted, so Claude can say it could not test instead of pretending.
 
+## Examples
+
+Each case is a real hook output (`bash test/demo.sh` reproduces them; the temp path is shown as captured).
+
+**(a) "Done" after an edit, no test ran: blocked.** Claude edits `calc.py` and says "Fixed the bug, all tests pass."
+
+```
+{"decision":"block","reason":"proof-gate: completion claimed without a fresh passing test run:\n- repo /private/tmp/pg.Jm08/demo: last edited file calc.py at 03:47:12; no passing test run recorded\nRun the relevant tests (exit code 0, on the current code), or state BLOCKED and the cause if you cannot."}
+```
+
+**(b) `pytest -q || true` is not a proof: blocked.** The output says "3 passed", but `|| true` hides the exit code, so nothing is recorded and the claim "All tests pass." is refused.
+
+```
+{"decision":"block","reason":"proof-gate: completion claimed without a fresh passing test run:\n- repo /private/tmp/pg.pgEy/demo: last edited file calc.py at 04:53:24; no passing test run recorded\nRun the relevant tests (exit code 0, on the current code), or state BLOCKED and the cause if you cannot."}
+```
+
+**(c) Tests green, then the claim: allowed.** `pytest -q` exits 0 after the last edit, then Claude says "Fixed the bug, all tests pass." The hook prints nothing and the stop goes through. (Before that, a failing run, exit 1, left the claim blocked.)
+
+```
+-> no output: the claim is allowed
+```
+
+## What it runs, reads, stores and sends
+
+Everything below is what `scripts/proof-gate.cjs` does. It is the only file the hooks launch, as `node "${CLAUDE_PLUGIN_ROOT}/scripts/proof-gate.cjs"`. It uses only Node built-ins (`fs`, `os`, `path`, `crypto`, `child_process`) and no dependencies.
+
+**Reads**
+- The JSON payload Claude Code passes to the hook on stdin: event name, session id, working directory, tool name and input (edited file path, Bash command), the Bash result (stdout, stderr, exit code), and at Stop the `last_assistant_message`.
+- Only if `last_assistant_message` is missing: the local transcript file named in the payload (`transcript_path`, or `agent_transcript_path` for subagents), to find the last assistant text and the time of the last user message. It is read in place and never copied.
+- When it fingerprints a repo: the code files of the current git repository (it hashes them through `git`, see below).
+
+**Runs** (all local, short timeouts, no shell)
+- `git rev-parse --show-toplevel`, `git rev-parse --abbrev-ref HEAD`, `git ls-files`, `git diff --name-only` and `git hash-object --stdin-paths`, to find the repo and fingerprint its code files. All read-only.
+- A syntax check on a file Claude just edited: `python3` (compile only, nothing is executed), `bash -n`, or `node --check`, depending on the extension. If the interpreter is missing, Claude just gets a short "static check failed" note.
+- It never runs your tests. Test commands are only recognised by name after Claude has run them.
+
+**Stores**
+- One small JSON file per Claude Code session, in the first available of: `PROOF_GATE_STATE_DIR`, then `CLAUDE_PLUGIN_DATA`, then `~/.claude/state/proof-gate`.
+- Content: session id; for each git repo touched, its absolute path, the number of code edits, the relative path and time of the last edited file, and up to the last 20 test runs (the command truncated to 300 characters, exit code, a SHA-1 fingerprint of the code tree, time).
+- Not stored: file contents, Claude's messages, test output.
+- Files untouched for 14 days are deleted. Uninstalling the plugin leaves `~/.claude/state/proof-gate` in place if it was used; delete it by hand.
+
+**Sends**
+- Nothing. There is no network call, no telemetry, no analytics, and nothing leaves your machine. The only output is JSON on stdout to Claude Code (a block decision or a short note) and error messages on stderr.
+
+This is an independent project, not affiliated with or endorsed by Anthropic.
+
+## Security
+
+Report vulnerabilities privately through GitHub: https://github.com/benjiidelpech-ctrl/proof-gate/security/advisories/new (see `SECURITY.md`). Please do not open a public issue for a vulnerability.
+
 ## How it decides
 
 Four hooks, one dependency-free Node script:
@@ -49,7 +100,7 @@ Details that matter:
 - **Not proofs:** `pytest || true`, `pytest | tail` (without pipefail), `echo PASS`, `./gradlew build -x test`, `mvn -DskipTests`, interrupted or background runs, and any run that executed **zero tests** ("collected 0 items", "no tests ran", "[no test files]", ...).
 - **Claims are matched narrowly,** clause by clause, in English: "done", "fixed the bug", "all tests pass", "tests are green", "ready to merge", "completed", a check mark. Clauses with a hedge or negation are ignored ("what needs to be done", "once it is fixed", "tests did not pass", "should I run the tests?").
 - **It never blocks by accident.** Any internal error exits 0 with a message on stderr. A Stop already caused by the hook is not blocked again. The hook never runs your tests and stays well under 3 seconds.
-- **State** lives in the plugin data directory (`CLAUDE_PLUGIN_DATA`, else `~/.claude/state/proof-gate`), one small JSON file per session, pruned after 14 days.
+- **State** is one small JSON file per session, pruned after 14 days (details in the section above).
 
 ## Limits
 
@@ -74,11 +125,11 @@ Runs offline, prints one `PASS` line per case, and exits 0 only if everything pa
 /plugin marketplace remove runtally
 ```
 
-The state directory is removed with the plugin (or delete `~/.claude/state/proof-gate`).
+If you used the default state directory, also delete `~/.claude/state/proof-gate`.
 
 ## License and support
 
-See `LICENSE.txt`. Issues: https://github.com/benjiidelpech-ctrl/proof-gate/issues
+See `LICENSE.txt`. Support and bug reports: https://github.com/benjiidelpech-ctrl/proof-gate/issues
 
 ---
 

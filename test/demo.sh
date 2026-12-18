@@ -30,3 +30,8 @@ send '{"hook_event_name":"PostToolUse","session_id":"demo","cwd":"'"$repo"'","to
 claim '{"hook_event_name":"Stop","session_id":"demo","cwd":"'"$repo"'","stop_hook_active":false,"last_assistant_message":"Ready to merge."}'
 echo '== 5. Same edit, but Claude honestly says it cannot test'
 claim '{"hook_event_name":"Stop","session_id":"demo","cwd":"'"$repo"'","stop_hook_active":false,"last_assistant_message":"Edited add(). BLOCKED: no test runner is installed in this sandbox."}'
+echo '== 6. Claude edits again and runs "pytest -q || true": it prints "3 passed" but is not a proof'
+printf 'def add(a, b):\n    return sum((a, b))\n' > calc.py
+send '{"hook_event_name":"PostToolUse","session_id":"demo6","cwd":"'"$repo"'","tool_name":"Edit","tool_input":{"file_path":"'"$repo"'/calc.py"}}'
+send '{"hook_event_name":"PostToolUse","session_id":"demo6","cwd":"'"$repo"'","tool_name":"Bash","tool_input":{"command":"pytest -q || true"},"tool_response":{"stdout":"3 passed in 0.02s","stderr":"","interrupted":false}}'
+claim '{"hook_event_name":"Stop","session_id":"demo6","cwd":"'"$repo"'","stop_hook_active":false,"last_assistant_message":"All tests pass."}'
