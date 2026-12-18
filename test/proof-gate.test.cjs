@@ -307,3 +307,48 @@ test.after(() => {
   console.log(`# hook invocations: n=${s.length} median=${s[Math.floor(s.length / 2)].toFixed(0)} ms max=${s[s.length - 1].toFixed(0)} ms (node spawn included)`);
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
+
+// ---- fingerprint cap: an incomplete fingerprint must never let a claim through --------------
+function manyUntracked(repo, n) {
+  const d = path.join(repo, 'gen'); fs.mkdirSync(d, { recursive: true });
+  for (let i = 0; i < n; i++) fs.writeFileSync(path.join(d, 'g' + i + '.py'), 'y = ' + i + '\n');
+}
+function greenThenRewrite(n) {
+  const s = sid(), repo = mkRepo();
+  manyUntracked(repo, n);
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q', '3 passed in 0.1s');
+  fs.writeFileSync(path.join(repo, 'a.py'), 'x = 3\n'); // code rewritten after the green run
+  return stop(s, repo, 'Done, all tests pass.');
+}
+test('3000 untracked files (witness): code rewritten after green run is blocked as stale', () => {
+  const st = greenThenRewrite(3000);
+  assert.ok(blocked(st));
+  assert.match(JSON.parse(st.stdout).reason, /code changed since/);
+});
+test('3001 untracked files: claim is blocked with an explicit "fingerprint incomplete" reason', () => {
+  const st = greenThenRewrite(3001);
+  assert.ok(blocked(st), 'claim must not pass silently');
+  assert.match(JSON.parse(st.stdout).reason, /fingerprint incomplete: more than 3000 untracked code files, cannot verify the green run still applies/);
+});
+test('3001 untracked files but nothing changed after green run: still blocked (cannot verify)', () => {
+  const s = sid(), repo = mkRepo();
+  manyUntracked(repo, 3001);
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q', '3 passed in 0.1s');
+  assert.ok(blocked(stop(s, repo, 'Done, all tests pass.')));
+});
+test('3001 untracked files: BLOCKED + cause is still accepted', () => {
+  const s = sid(), repo = mkRepo();
+  manyUntracked(repo, 3001);
+  edit(s, repo, 'a.py', 'x = 2\n');
+  assert.ok(passed(stop(s, repo, 'Edited. BLOCKED: cannot run the suite in this sandbox.')));
+});
+test('files under ignored directories (node_modules) do not count toward the cap', () => {
+  const s = sid(), repo = mkRepo();
+  const d = path.join(repo, 'node_modules', 'x'); fs.mkdirSync(d, { recursive: true });
+  for (let i = 0; i < 3100; i++) fs.writeFileSync(path.join(d, 'm' + i + '.js'), 'z=1\n');
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pytest -q', '3 passed in 0.1s');
+  assert.ok(passed(stop(s, repo, 'Done, all tests pass.')));
+});

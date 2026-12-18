@@ -24,6 +24,7 @@ const CODE_EXT = ['kt', 'kts', 'java', 'scala', 'py', 'ts', 'tsx', 'js', 'jsx', 
   'go', 'rs', 'rb', 'php', 'cs', 'swift', 'c', 'cc', 'cpp', 'h', 'hpp', 'm', 'ex', 'exs', 'dart', 'lua'];
 const CODE_RE = new RegExp('\\.(' + CODE_EXT.join('|') + ')$');
 const PATHSPEC = CODE_EXT.map((e) => '*.' + e);
+const MAX_UNTRACKED = 3000;
 const IGNORE_DIRS = /(^|\/)(node_modules|\.gradle|build|dist|target|\.venv|venv|__pycache__|\.git|vendor)\//;
 
 // ---- completion-claim detection (tested in test/proof-gate.test.cjs) ---------
@@ -73,13 +74,16 @@ function gitRoot(p) {
 // Fingerprint of the CODE tree: hash of (path, blob) for every code file (index + modified +
 // untracked, not ignored). Independent of HEAD: a commit with identical content keeps a proof
 // valid; editing docs, JSON or state does not invalidate it.
+// Returns null when the tree has more than MAX_UNTRACKED untracked code files: the fingerprint
+// would be incomplete, so no proof can be tied to it (the caller treats the claim as unproven).
 function fingerprint(root) {
   const lines = sh('git', ['ls-files', '-s', '-z', '--', ...PATHSPEC], root).split('\0').filter(Boolean);
   const map = new Map();
   for (const l of lines) { const m = /^(\d+) ([0-9a-f]+) \d\t(.*)$/.exec(l); if (m && m[1] !== '160000') map.set(m[3], m[2]); }
   const dirty = sh('git', ['diff', '--name-only', '-z', '--', ...PATHSPEC], root).split('\0').filter(Boolean);
   let untracked = sh('git', ['ls-files', '-o', '--exclude-standard', '-z', '--', ...PATHSPEC], root).split('\0').filter(Boolean);
-  untracked = untracked.filter((f) => !IGNORE_DIRS.test(f)).slice(0, 3000);
+  untracked = untracked.filter((f) => !IGNORE_DIRS.test(f));
+  if (untracked.length > MAX_UNTRACKED) return null; // incomplete fingerprint: never silently truncate
   const toHash = [...dirty, ...untracked].filter((f) => fs.existsSync(path.join(root, f)));
   for (const f of dirty) if (!fs.existsSync(path.join(root, f))) map.delete(f);
   if (toHash.length) {
@@ -300,6 +304,7 @@ function handleStop(p) {
     if (userTs !== null && !(r.lastEdit && r.lastEdit.t >= userTs) && !named(msg, root)) continue;
     if (!fs.existsSync(root)) { process.stderr.write(`${TAG}: repo gone ${root}, check skipped\n`); continue; }
     const fp = fingerprint(root);
+    if (fp === null) { problems.push(`- repo ${root}: fingerprint incomplete: more than ${MAX_UNTRACKED} untracked code files, cannot verify the green run still applies (git-ignore generated files, or commit them)`); continue; }
     if (r.proofs.some((x) => x.rc === 0 && x.fp === fp)) continue;
     const lp = r.proofs[r.proofs.length - 1];
     const proof = lp ? `last proof: "${lp.cmd}" rc=${lp.rc === 'ZERO_TEST' ? '0 but zero tests ran (does not count)' : lp.rc} at ${hhmm(lp.t)}${lp.fp === fp ? '' : ' (code changed since)'}` : 'no passing test run recorded';

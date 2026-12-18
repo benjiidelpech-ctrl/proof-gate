@@ -95,7 +95,7 @@ Four hooks, one dependency-free Node script:
 
 Details that matter:
 
-- **Fresh means "same code".** The fingerprint hashes every tracked and untracked code file (go, rs, rb, php, cs, swift, c, cpp, h, kt, java, py, ts, tsx, js, sh, sql and more). Editing a README or committing without changing code does not invalidate a proof; editing code does.
+- **Fresh means "same code".** The fingerprint hashes every tracked code file, plus untracked (not git-ignored) code files, by extension: kt, kts, java, scala, py, ts, tsx, js, jsx, cjs, mjs, vue, svelte, sh, bash, sql, gradle, go, rs, rb, php, cs, swift, c, cc, cpp, h, hpp, m, ex, exs, dart, lua. Untracked files under `node_modules`, `.gradle`, `build`, `dist`, `target`, `.venv`, `venv`, `__pycache__`, `.git` and `vendor` are skipped. If more than 3000 untracked code files remain, the fingerprint would be incomplete, so proof-gate cannot tell whether the code changed after a green run: it never lets the claim through silently, it blocks with the reason `fingerprint incomplete: more than 3000 untracked code files, cannot verify the green run still applies`. Git-ignore or commit the generated files, or state `BLOCKED` with the cause. Editing a README or committing without changing code does not invalidate a proof; editing code does.
 - **Recognised runners:** pytest, unittest, tox, npm/pnpm/yarn/bun test, vitest, jest, mocha, deno test, node --test, go test, cargo test/nextest, mvn test/verify, gradle test/check/build, rspec, rake test, phpunit, composer test, dotnet test, swift test, ctest, mix test, make test/check, `bash test/run.sh`.
 - **Not proofs:** `pytest || true`, `pytest | tail` (without pipefail), `echo PASS`, `./gradlew build -x test`, `mvn -DskipTests`, interrupted or background runs, and any run that executed **zero tests** ("collected 0 items", "no tests ran", "[no test files]", ...).
 - **Claims are matched narrowly,** clause by clause, in English: "done", "fixed the bug", "all tests pass", "tests are green", "ready to merge", "completed", a check mark. Clauses with a hedge or negation are ignored ("what needs to be done", "once it is fixed", "tests did not pass", "should I run the tests?").
@@ -129,7 +129,7 @@ If you used the default state directory, also delete `~/.claude/state/proof-gate
 
 ## License and support
 
-See `LICENSE.txt`. Support and bug reports: https://github.com/benjiidelpech-ctrl/proof-gate/issues
+See `LICENSE`. Support and bug reports: https://github.com/benjiidelpech-ctrl/proof-gate/issues
 
 ---
 
