@@ -48,7 +48,7 @@ const CLAIM_PATTERNS = [
   rx('(?:it|this|that)\\s+now\\s+(?:works|is\\s+working)'),
   rx('works\\s+as\\s+(?:expected|intended)'),
   rx('(?:fix|change|patch|solution|implementation)\\s+is\\s+(?:now\\s+)?in\\s+place'),
-  /^\s*(?:done|fixed|completed|finished|resolved)\s*[.!:\u2014-]?\s*$/iu,
+  /^\s*(?:done|fixed|completed|finished|resolved)(?:\s*[.!:\u2014-])?\s*$/iu,
   /^\s*(?:fixed|completed|implemented|resolved|finished)\s+(?:the|a|an|all|both|it|this|that|these|those|your|my)(?![\p{L}\d])/iu,
 ];
 const CHECK_MARK_RE = /[\u2705\u2714\u2713\u2611]/u;
@@ -60,7 +60,7 @@ const LOCAL_HEDGE_RE = rx("not|never|cannot|unable|no\\s+longer|still|yet|fail|f
 const ONLY_RE = rx('only\\s+(?:if|when|after|once|with|in|on|for)');
 const QUESTION_START_RE = /^(?:is|are|was|were|do|does|did|has|have|had|can|could|would|should|will|shall|may|might|what|how|why|when|where|who|which)(?![\p{L}\d])/iu;
 // Tails that qualify the work, not the claim: "Fixed the bug after reading the logs", "tests pass when run with X".
-const TAIL_RE = /\s+(?:after\s+\p{L}+ing|when\s+(?:run|ran|running|executed|tested|invoked))(?![\p{L}\d]).*$/iu;
+const TAIL_RE = /(?<!\s)\s+(?:after\s+\p{L}+ing|when\s+(?:run|ran|running|executed|tested|invoked))(?![\p{L}\d]).*$/iu;
 // Markdown off, so that "**Done**", "- Done", "> Done", "## Done", "- [x] Done" read as "Done"; fenced blocks (quoted output) and
 // unchecked boxes are not claims.
 function normalise(txt) {
@@ -82,12 +82,32 @@ function clauses(txt) {
   }
   return res;
 }
+// After an inability ("unable", "cannot", "could not"), a "but" or "however" starts a new sentence: "I was unable to reproduce it, but now it is fixed".
+// The cut is found in one pass (a lookbehind tried at every position, or \s+ tried from every blank of a run, is quadratic on a long line).
+const INABILITY_RE = /(?<![\p{L}\d])(?:unable|cannot|can't|couldn't|could\s+not)(?![\p{L}\d])/giu;
+const BUT_RE = /(?<!\s),?\s+(?:but|however)\s+/gi;
+function splitAfterInability(c) {
+  const parts = [];
+  let from = 0, keyEnd = -1, comma = -1, scanned = 0, x;
+  const keys = [];
+  for (const k of c.matchAll(INABILITY_RE)) keys.push(k.index + k[0].length);
+  let ki = 0;
+  BUT_RE.lastIndex = 0;
+  while ((x = BUT_RE.exec(c)) !== null) {
+    const at = x.index;
+    for (; scanned < at; scanned++) if (c[scanned] === ',') comma = scanned;
+    while (ki < keys.length && keys[ki] <= at) keyEnd = keys[ki++];
+    if (keyEnd >= 0 && comma < keyEnd) { parts.push(c.slice(from, at)); from = at + x[0].length; BUT_RE.lastIndex = from; } else BUT_RE.lastIndex = at + 1;
+  }
+  parts.push(c.slice(from));
+  return parts;
+}
 function announces(txt) {
   const t = normalise(txt);
   if (CHECK_MARK_RE.test(t)) return true;
   return clauses(t).some(({ c, q }) => {
     if (q || QUESTION_START_RE.test(c) || ONLY_RE.test(c)) return false;
-    return c.split(/(?<=\b(?:unable|cannot|can't|couldn't|could\s+not)\b[^,]*?),?\s+(?:but|however)\s+/i).some((sub) => {
+    return splitAfterInability(c).some((sub) => {
       const core = sub.replace(TAIL_RE, '');
       if (HEDGE_RE.test(core)) return false;
       return core.split(/,\s*/).some((seg) => CLAIM_PATTERNS.some((r) => r.test(seg)) && !LOCAL_HEDGE_RE.test(seg));
@@ -110,15 +130,15 @@ const BLOCKED_RE = /BLOCKED(?![A-Za-z])[\s:\-\u2014\u2013(]*[^\s:\-\u2014\u2013(
 const IGN = -Infinity; // the line is IGNORED: neither counted nor "known"
 const N = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : 0);
 const F = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : IGN);
-const cnt = (d, word) => N(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
-const got = (d, word) => F(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+const cnt = (d, word) => N(new RegExp('(?<!\\d)(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+const got = (d, word) => F(new RegExp('(?<!\\d)(\\d+)\\s+' + word + '\\b', 'i').exec(d));
 // A summary of counted words ("2 passed, 1 skipped in 0.4s", "Tests: 3 skipped, 3 total") says zero only when it SAYS no test passed:
 // a written count of passed tests that is zero, or only tests not executed (skipped, pending...) covering the total if one is written.
 // "12 tests in 0.4s", "36 assertions in 0.01s", "Tests: 12 total" say nothing about passing: IGN, the exit code decides.
 function summary(d) {
   if (/^no tests ran\b/i.test(d)) return 0;
   let passed = null, skipped = 0, total = null, other = false;
-  for (const [, c, w] of d.matchAll(/(\d+)\s+([a-z][a-z-]*)/gi)) {
+  for (const [, c, w] of d.matchAll(/(?<!\d)(\d+)\s+([a-z][a-z-]*)/gi)) {
     const k = parseInt(c, 10);
     if (/^(?:passed|passing|pass|succeeded)$/i.test(w)) passed = (passed || 0) + k;
     else if (/^(?:skipped|skips?|pending|ignored|todo|deselected|xfailed|excluded|omissions?|filtered)$/i.test(w)) skipped += k;
@@ -136,7 +156,7 @@ const TOOL = {
 const RUNNER_LINES = [
   // pytest: "2 passed, 1 skipped in 0.4s", "no tests ran in 0.00s", "2 deselected in 0.01s"; "collected 12 items", "2 tests collected in 0.00s" announce.
   [/^(?:collecting \.\.\. )?collected\b|^\d+ tests? collected\b/i, () => 0, 'pytest'],
-  [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\s+in\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$|^Tests:\s.*\btotal\b|^Tests\s+\d.*\(\d+\)\s*$/i, summary, null],
+  [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\sin\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$|^Tests:\s.*\btotal\b|^Tests\s+\d.*\(\d+\)\s*$/i, summary, null],
   // A WHOLE line that counts only tests ("0 tests", "0 tests run", "Ran 0 tests", "0 tests passed", "0 tests ran in 0.00s", GoogleTest "[  PASSED  ] 0 tests.",
   // "[==========] 0 tests from 0 test suites ran.", vitest "Tests  no tests") says zero when the count is zero, under any command. A count above zero says
   // nothing ("5 tests", "Ran 5 tests") except with "passed" ("5 tests passed", "[  PASSED  ] 5 tests."): that counts. "0 tests failed" is not a whole line of this form.
@@ -146,7 +166,7 @@ const RUNNER_LINES = [
   // go: "ok  pkg  0.005s", "ok  pkg  (cached)", with "[no tests to run]" when -run matched nothing; "?  pkg  [no test files]". Handled below.
   // cargo / libtest: "test result: ok. 1 passed; 0 failed; ..." counts; "running 2 tests" and "2 tests, 0 benchmarks" (--list) announce.
   [/^test result:/i, (d) => got(d, 'passed'), null],
-  [/^running \d+ tests?\b/i, () => 0, 'cargo'],
+  [/^running \d+ tests?\b(?! using)/i, () => 0, 'cargo'],
   [/^\d+ tests?, \d+ benchmarks?\b/i, () => 0, 'cargo'],
   // jest "Tests:  1 skipped, 2 passed, 3 total" and vitest "Tests  1 passed | 1 skipped (2)" are read by summary(), with the pytest line above.
   // suites, files, snapshots, assertions, checks, cases are not tests: such a line is IGNORED. A home-made script prints "Suite auth: ok".
@@ -157,6 +177,8 @@ const RUNNER_LINES = [
   // make with nothing to do for the test target (top level only: not "make[1]:"), pnpm with no project selected
   [/^make: (?:Nothing to be done for [`'\u2018"]test['\u2019"]|[`'\u2018"]test['\u2019"] is up to date)\.?$/, () => 0, null],
   [/^No projects matched the filters\b/, () => 0, null],
+  // playwright: "Running 0 tests using 0 workers" (a positive count is an announcement and says nothing)
+  [/^Running \d+ tests? using \d+ workers?\b/i, (d) => (N(/(\d+)/.exec(d)) === 0 ? 0 : IGN), 'playwright'],
   // mocha: "3 passing"; playwright: "3 passed (2s)", "2 skipped"; deno: "ok | 3 passed | 0 failed"
   [/^\d+ passing\b/, (d) => cnt(d, 'passing'), null],
   [/^\d+ passed \(/i, (d) => cnt(d, 'passed'), null],
@@ -213,10 +235,16 @@ const RAW_RUNNER_LINES = [
   // node --test (TAP "# pass 1", spec "\u2139 pass 1"); "# tests 1" announces.
   [/^(?:#|\u2139)\s+tests\s+\d+/, () => 0, 'node'],
   [/^(?:#|\u2139)\s+pass\s+(\d+)/, (raw) => N(/pass\s+(\d+)/.exec(raw)), null],
-  [/^\?\s+.*\[no test files\]\s*$/, () => 0, null],
+  [/^\?\s.*\[no test files\]\s*$/, () => 0, null],
   // swift-testing: "\u2714 Test run with 4 tests passed" (the mark is part of the line; a mark before a test NAME must stay a name)
   [/^[\u2714\u2718\u2713]?\s*Test run with \d+ tests?\b/i, (raw) => N(/Test run with (\d+)/i.exec(raw)), null],
 ];
+// Trailing blanks, '=', '-' and '*' off, in one pass (a pattern like /[\s=\-*]+$/ is tried from every position: quadratic on a long line).
+function trimTail(x) {
+  let e = x.length;
+  while (e > 0 && ' \t\n\r\f\v=-*'.includes(x[e - 1])) e--;
+  return e === x.length ? x : x.slice(0, e);
+}
 function isZeroTestRun(text, cmd) {
   const lines = String(text || '').split('\n').map((l) => l.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').trim()).filter(Boolean);
   const verbose = lines.some((l) => /^(?:=== (?:RUN|PAUSE|CONT)\s|\s*--- (?:PASS|FAIL|SKIP):)/.test(l));
@@ -224,7 +252,8 @@ function isZeroTestRun(text, cmd) {
   const named = (k) => k === null || (TOOL[k] !== undefined && (cmd === undefined || TOOL[k].test(String(cmd)))); // cmd undefined: tool unknown, old reading
   let known = false, ran = 0, unitRan = null, unitDone = false;
   for (const raw of lines) {
-    const d = raw.replace(/^[\s=\-*#>|]*(?:\[(?:info|warn(?:ing)?|success)\]\s*)?/i, '').replace(/^[\w@\/.\-]+:[\w:\-]+:\s+/, '').replace(/[\s=\-*]+$/, '');
+    let d = raw.replace(/^[\s=\-*#>|]*(?:\[(?:info|warn(?:ing)?|success)\]\s*)?/i, '').replace(/^[\w@\/.\-]+:[\w:\-]+:\s+/, '');
+    d = trimTail(d);
     let m;
     // go test: a package line counts unless the -run filter matched nothing; with -v it needs a "--- PASS" line.
     if ((m = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/.exec(raw))) {
@@ -260,14 +289,28 @@ const clean = (x) => String(x).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 const warn = (m) => process.stderr.write(`${TAG}: ${clean(m)}\n`);
 // What is stored of a command: no assignment placed before it (API_KEY=... pytest), no value of an option or variable named
 // like a token, key, secret or password.
-const SECRET_NAME = '[\\w-]*(?:token|key|secret|passw(?:or)?d|credential|auth)[\\w-]*';
+const SECRET_WORD = /token|key|secret|passw(?:or)?d|credential|auth/i;
+const SECRET_VAL = /(?:"[^"]*"|'[^']*'|\S+)/y;
+// A name is a run of [\w-], cut once from its start and tested for a secret word afterwards (a pattern that looks for the word inside the
+// run, from every position of the run, is quadratic on a long one). The value is cut only after a secret name, from where the name ends.
+function redactValues(str, head, nameAt, sep) {
+  let out = '', from = 0, m;
+  head.lastIndex = 0;
+  while ((m = head.exec(str)) !== null) {
+    const end = m.index + m[0].length;
+    if (!SECRET_WORD.test(m[nameAt])) { head.lastIndex = end; continue; }
+    SECRET_VAL.lastIndex = end;
+    if (!SECRET_VAL.exec(str)) { head.lastIndex = end; continue; }
+    out += str.slice(from, end) + '<redacted>';
+    from = head.lastIndex = SECRET_VAL.lastIndex;
+  }
+  return out + str.slice(from);
+}
 function scrubCommand(cmd) {
-  const val = '(?:"[^"]*"|\'[^\']*\'|\\S+)';
-  return String(cmd)
+  const t = String(cmd)
     .replace(new RegExp('(^|[;&|(\\n]\\s*)(?:' + ASSIGN + '\\s+)+', 'g'), '$1')
-    .replace(new RegExp('(\\benv\\s+(?:-\\S+\\s+)*)(?:' + ASSIGN + '\\s+)+', 'g'), '$1')
-    .replace(new RegExp('(--?' + SECRET_NAME + ')(=|\\s+)(?!-)' + val, 'gi'), '$1$2<redacted>')
-    .replace(new RegExp('(\\b' + SECRET_NAME + ')=' + val, 'gi'), '$1=<redacted>');
+    .replace(new RegExp('(\\benv\\s+(?:-\\S+\\s+)*)(?:' + ASSIGN + '\\s+)+', 'g'), '$1');
+  return redactValues(redactValues(t, /(?<![\w-])(--?)([\w-]+)(?:=|\s+)(?!-)/g, 2), /(?<![\w-])([\w-]+)=/g, 1);
 }
 const stateDir = () => process.env.PROOF_GATE_STATE_DIR || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), '.claude', 'state', 'proof-gate');
 const left = () => Math.max(150, BUDGET_MS - (Date.now() - T0));
@@ -510,7 +553,7 @@ function splitTop(t, re) {
 }
 // A lone `&` (not `&&`, `2>&1`, `>&2`, `&>`, `|&`, nor inside quotes) sends the command to the background: its exit code is not known.
 function isBackground(cmd) {
-  const t = cmd.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/\|&|&&|&>>?|\d*[<>]&\d*-?/g, ' ');
+  const t = cmd.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/\|&|&&|&>>?|(?<!\d)\d*[<>]&\d*-?/g, ' ');
   return t.includes('&');
 }
 const RC_ECHO_RE = /^(echo|printf)\b[^|&<>]*\$\?[^|&<>]*$/;

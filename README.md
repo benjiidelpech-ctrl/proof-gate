@@ -118,6 +118,11 @@ Details that matter:
 - A git submodule that is not tracked, or a repo nested without its own `.git`, is not fingerprinted separately.
 - Unusual test commands (custom scripts not named like a runner) are not recognised, so no proof is recorded and a claim is blocked. Run a standard runner, or say `BLOCKED: <cause>`.
 - Only files inside a git repository are tracked, and only edits made through the Edit/Write tools are seen (not `sed -i` or generator scripts run from Bash).
+- An empty output of a named runner is accepted: the exit code decides.
+- `deno test` with "No test modules found" is accepted.
+- A lone carriage return is not treated as a line end (progress bars rewrite one line).
+- A "0 tests" printed per module next to a success line of unknown format blocks the run.
+- Reading is linear in the length of the output, of the command and of the message: a single line of 100 000 characters is read in a few milliseconds, with no cap that could hide a "0 tests" or "12 passed" at its end.
 - Remote or containerised test runs count only if the Bash command that launched them is a recognised runner exiting 0.
 
 ## Test

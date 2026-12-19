@@ -1245,7 +1245,7 @@ test('1.0.8 a count below zero by subtraction is zero, not an ignored line (1.0.
 const CMDS = { node: 'node --test', django: 'python manage.py test', pytest: 'pytest -q', cargo: 'cargo test', playwright: 'npx playwright test', ava: 'npx ava', dotnet: 'dotnet test', bun: 'bun test', busted: 'busted' };
 const BANAL = { // tool -> one line per banal entry that says zero
   node: ['# tests 2'], django: ['Found 5 test(s).'],
-  pytest: ['collected 0 items', '2 tests collected in 0.00s', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks', 'Starting 5 tests across 2 binaries'], playwright: ['3 skipped'],
+  pytest: ['collected 0 items', '2 tests collected in 0.00s', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks', 'Starting 5 tests across 2 binaries'], playwright: ['3 skipped', 'Running 0 tests using 0 workers'],
   dotnet: ['Passed: 0', 'succeeded: 0', 'Total tests: 0'], bun: ['0 pass'], ava: ['2 tests skipped'], busted: ['0 successes'],
 };
 const entryOf = (line) => [...RAW_RUNNER_LINES, ...RUNNER_LINES].find(([re]) => re.test(line)) || [];
@@ -1455,4 +1455,65 @@ test('1.0.10 README: every example it says is refused is refused, every example 
   assert.ok(quoted(head).length >= 6);
   assert.deepStrictEqual(wrong, []);
 });
-test('1.0.10 version', () => { assert.strictEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version, '1.0.10'); });
+
+// ---- 1.0.11: reading time is LINEAR in the length of a line. The hook has 5 s; a very long line (a minified file, a progress bar) must not cut it.
+// The time is read against a large margin (a machine that is busy is slower), not tight: the quadratic readings took 4 to 15 s at 100 000 characters.
+const LONG = 100000, LONG_MS = 1500;
+const LONG_FORMS = {
+  isZeroTestRun: [['0 tests', ' ', 'x'], ['1 passed ', ' ', 'x'], ['', '=', 'x'], ['', '*', 'x'], ['', '9', 'x'], ['ok ', ' ', '1s'], ['1 passed ', '1 skipped, ', 'x']],
+  announces: [['Done', ' ', 'x'], ['Done', '\t', 'x'], ['The fix is done ', '-', 'x'], ['', 'a ', ''], ['Done ', '`', 'x']],
+  scrubCommand: [['cd ', '-', 'x'], ['npm test ', '-', ''], ['npm test ', ' ', 'x'], ['FOO=', '9', 'x']],
+  classifyCommand: [['cd ', '-', 'x'], ['npm test ', '-', ''], ['cd ', '0', 'x'], ['npm test ', '9', 'x']],
+};
+const longText = (t, r, q) => t + r.repeat(Math.ceil(LONG / r.length)).slice(0, LONG) + q;
+const SCRIPT_API = require(SCRIPT);
+for (const [fn, forms] of Object.entries(LONG_FORMS)) {
+  test('1.0.11 ' + fn + ': a line of 100 000 characters is read in linear time (' + forms.length + ' forms)', () => {
+    const slow = [];
+    for (const [t, r, q] of forms) {
+      const text = longText(t, r, q);
+      const t0 = process.hrtime.bigint();
+      SCRIPT_API[fn](text, 'npm test');
+      const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+      if (ms > LONG_MS) slow.push(JSON.stringify([t, r, q]) + ' ' + Math.round(ms) + ' ms');
+    }
+    assert.deepStrictEqual(slow, []);
+  });
+}
+test('1.0.11 the real hook answers in time on a line of 100 000 characters (output, command and final message)', () => {
+  const slow = [];
+  const timed = (name, r) => { if (r.ms > 2500) slow.push(name + ' ' + r.ms + ' ms'); };
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  for (const [t, r, q] of LONG_FORMS.isZeroTestRun) timed('output ' + JSON.stringify([t, r]), bash(s, repo, 'bash test/run.sh', longText(t, r, q)));
+  for (const [t, r, q] of LONG_FORMS.scrubCommand) timed('command ' + JSON.stringify([t, r]), bash(s, repo, longText(t, r, q), '3 passed'));
+  for (const [t, r, q] of LONG_FORMS.announces) timed('message ' + JSON.stringify([t, r]), stop(s, repo, longText(t, r, q)));
+  assert.deepStrictEqual(slow, []);
+});
+test('1.0.11 a long line hides nothing: the count at its end and the lines around it are still read', () => {
+  assert.strictEqual(zeroRun('0 tests' + ' '.repeat(LONG) + '\n', HOME), true, 'a zero followed by a long run of spaces');
+  assert.strictEqual(zeroRun('a '.repeat(LONG / 2) + '\n0 tests\n', HOME), true, 'a zero after a long line');
+  assert.strictEqual(zeroRun('0 tests\n' + 'a '.repeat(LONG / 2) + '\n', HOME), true, 'a zero before a long line');
+  assert.strictEqual(zeroRun('a '.repeat(LONG / 2) + '\n12 passed\n', HOME), false, 'a count after a long line');
+  assert.strictEqual(zeroRun('1 passed in 0.01s' + '-'.repeat(LONG), HOME), false, 'a count with a long rule after it');
+  assert.strictEqual(zeroRun('0 tests' + '-'.repeat(LONG) + 'x\n', HOME), false, 'a zero count is not a whole line when text follows');
+  assert.strictEqual(zeroRun('1 passed, 2 skipped in 0.4s' + ' ='.repeat(LONG / 2) + '\n', 'pytest'), false);
+  assert.strictEqual(zeroRun('0 passed, 2 skipped in 0.4s' + ' ='.repeat(LONG / 2) + '\n', 'pytest'), true);
+  assert.ok(announces('a '.repeat(10) + 'Done' + ' '.repeat(LONG) + '\n' + 'All tests pass.'), 'a claim after a long line');
+});
+test('1.0.11 playwright: "Running 0 tests using 0 workers" says zero under playwright; a positive count and a script say nothing', () => {
+  assert.strictEqual(zeroRun('Running 0 tests using 0 workers\n', 'npx playwright test'), true);
+  assert.strictEqual(zeroRun('Running 0 tests using 0 workers\n', 'npx playwright test --project=chromium'), true);
+  assert.strictEqual(zeroRun('Running 0 tests using 0 workers\n', HOME), false);
+  assert.strictEqual(zeroRun('Running 5 tests using 2 workers\n  5 passed (3s)\n', 'npx playwright test'), false);
+  assert.strictEqual(zeroRun('Running 5 tests using 2 workers\n', 'npx playwright test'), false, 'an announcement of a positive count says nothing');
+});
+test('1.0.11 README: limits are written', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.match(t, /empty output of a named runner/i);
+  assert.match(t, /No test modules found/);
+  assert.match(t, /carriage return/i);
+  assert.match(t, /per module/i);
+  assert.match(t, /linear/i);
+});
+test('1.0.11 version', () => { assert.strictEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version, '1.0.11'); });
