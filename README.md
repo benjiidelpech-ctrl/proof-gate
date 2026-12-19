@@ -101,7 +101,7 @@ Details that matter:
 - **Claims are matched narrowly,** clause by clause, in English: "done", "fixed the bug", "all tests pass", "tests are green", "ready to merge", "completed", a check mark. Clauses with a hedge or negation are ignored ("what needs to be done", "once it is fixed", "tests did not pass", "should I run the tests?").
 - **It never blocks by accident.** Any internal error exits 0 with a message on stderr. A Stop already caused by the hook is not blocked again. The hook never runs your tests and stays well under 3 seconds.
 - **State** is one small JSON file per session, pruned after 14 days (details in the section above).
-- **When git is too slow or missing** (it must answer within the 2.8 s budget), the hook still exits 0 and always says so on stderr. An edit it cannot place in a repo is kept and placed at the end of the turn; if git still does not answer then, the claim passes unchecked with a message. A passing test run it cannot tie to the code is kept as a note, never counts as proof, and a later block says to run the tests again.
+- **When git is too slow or missing** (it must answer within the 2.8 s budget), the hook still exits 0 and says so on stderr. An edit it cannot place in a repo is kept and placed at the end of the turn; a passing test run it cannot tie to the code is kept as a note and never counts as proof. At the end of the turn, a repo with no passing run recorded is blocked whether or not git answers. A repo that has a passing run, but whose current code git cannot fingerprint in time, is let through unchecked with a message naming the repo (other repos are still checked), as are edits that still cannot be placed in a repo.
 
 ## Limits
 

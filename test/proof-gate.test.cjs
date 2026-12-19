@@ -366,13 +366,20 @@ const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
 const FAKE_BIN = path.join(ROOT, 'fakebin');
 fs.mkdirSync(FAKE_BIN, { recursive: true });
 fs.writeFileSync(path.join(FAKE_BIN, 'git'),
-  `#!/bin/sh\n[ -n "$PG_SLOW" ] && { [ -z "$PG_SLOW_ON" ] || [ "$1" = "$PG_SLOW_ON" ]; } && sleep "$PG_SLOW"\nexec "${REAL_GIT}" "$@"\n`, { mode: 0o755 });
+  `#!/bin/sh\nif [ -n "$PG_SLOW" ] && { [ -z "$PG_SLOW_ON" ] || [ "$1" = "$PG_SLOW_ON" ]; } && { [ -z "$PG_SLOW_IN" ] || [ "$(pwd -P)" = "$PG_SLOW_IN" ]; }; then sleep "$PG_SLOW"; fi\nexec "${REAL_GIT}" "$@"\n`, { mode: 0o755 });
 const NOGIT_BIN = path.join(ROOT, 'nogitbin');
 fs.mkdirSync(NOGIT_BIN, { recursive: true });
 fs.symlinkSync(process.execPath, path.join(NOGIT_BIN, 'node'));
-const slowGit = (on) => ({ env: { PATH: FAKE_BIN + path.delimiter + process.env.PATH, PG_SLOW: '3', ...(on ? { PG_SLOW_ON: on } : {}) } });
+const slowGit = (on, inDir) => ({ env: { PATH: FAKE_BIN + path.delimiter + process.env.PATH, PG_SLOW: '3', ...(on ? { PG_SLOW_ON: on } : {}), ...(inDir ? { PG_SLOW_IN: inDir } : {}) } });
 const noGit = { env: { PATH: NOGIT_BIN } };
 const GREEN = 'Ran 4 tests\nOK';
+// Setup step of a test: the green run must be recorded cleanly. If git itself timed out here (machine under load),
+// say so at this line instead of failing later on a misleading assertion.
+function greenRun(s, repo) {
+  const r = bash(s, repo, 'pnpm test', GREEN);
+  assert.strictEqual(r.stderr, '', `setup: green run not recorded cleanly (${r.ms} ms): ${r.stderr}`);
+  return r;
+}
 
 test('slow git, case B: green tests whose repo cannot be resolved are reported, then the block tells the truth', () => {
   const s = sid(), repo = mkRepo();
@@ -449,12 +456,77 @@ test('slow git, case C: still no answer from git at the end of the turn => pass 
   assert.ok(passed(again), 'second stop passes too');
 });
 
-test('slow git, case D: slow git at the end of the turn passes with a message', () => {
+test('slow git, case D: slow git at the end of the turn with a passing run passes with a message', () => {
   const s = sid(), repo = mkRepo();
   edit(s, repo, 'a.py', 'x = 2\n');
+  greenRun(s, repo); // a passing run exists; without one the claim is blocked whatever git says
   const st = stop(s, repo, CLAIM, {}, slowGit());
   assert.ok(passed(st));
   assert.match(st.stderr, /proof-gate/, 'stderr: ' + JSON.stringify(st.stderr));
+});
+
+test('slow git at the end of the turn, a passing run exists: pass with a readable message naming the repo', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  greenRun(s, repo);
+  const st = stop(s, repo, CLAIM, {}, slowGit());
+  assert.ok(passed(st));
+  assert.match(st.stderr, /git did not answer in time/, 'stderr: ' + JSON.stringify(st.stderr));
+  assert.ok(st.stderr.includes(repo), 'names the repo: ' + JSON.stringify(st.stderr));
+  assert.doesNotMatch(st.stderr, /internal error/);
+});
+
+test('no green run recorded: the block does not depend on git (slow, missing)', () => {
+  for (const [label, opts] of [['slow git', slowGit()], ['no git', noGit]]) {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    const st = stop(s, repo, CLAIM, {}, opts);
+    assert.ok(blocked(st), label);
+    const reason = JSON.parse(st.stdout).reason;
+    assert.match(reason, /no passing test run recorded/, label);
+    assert.doesNotMatch(reason, /code changed since/, label + ': the fingerprint was never compared');
+  }
+});
+
+test('only a red run recorded: the block does not depend on git, and does not claim a comparison', () => {
+  for (const [label, opts] of [['slow git', slowGit()], ['no git', noGit]]) {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, 'pnpm test', 'FAIL', { exit_code: 1 });
+    const st = stop(s, repo, CLAIM, {}, opts);
+    assert.ok(blocked(st), label);
+    const reason = JSON.parse(st.stdout).reason;
+    assert.match(reason, /last proof: "pnpm test" rc=1/, label);
+    assert.doesNotMatch(reason, /code changed since/, label);
+  }
+});
+
+test('two repos in one turn, git slow for one only: the other one is still checked (both orders)', () => {
+  for (const slowFirst of [true, false]) {
+    const s = sid(), a = mkRepo(), b = mkRepo();
+    edit(s, a, 'a.py', 'x = 2\n');
+    edit(s, b, 'a.py', 'x = 2\n');
+    const slowRepo = slowFirst ? a : b, otherRepo = slowFirst ? b : a;
+    greenRun(s, slowRepo); // slowRepo has a green run, otherRepo has none
+    const st = stop(s, a, CLAIM, {}, slowGit(null, slowRepo));
+    assert.ok(blocked(st), 'slowFirst=' + slowFirst);
+    const reason = JSON.parse(st.stdout).reason;
+    assert.ok(reason.includes(otherRepo), 'blocks on the repo without proof: ' + reason);
+    assert.ok(!reason.includes(slowRepo), 'does not blame the repo whose green run could not be compared: ' + reason);
+    assert.match(st.stderr, /git did not answer in time/, 'stderr: ' + JSON.stringify(st.stderr));
+    assert.ok(st.stderr.includes(slowRepo), 'stderr names the slow repo: ' + JSON.stringify(st.stderr));
+  }
+});
+
+test('run.sh shows the hook-output line of a red run (real run.sh, real red TAP)', () => {
+  const dir = fs.mkdtempSync(path.join(ROOT, 'disp-'));
+  const fx = path.join(dir, 'red.test.cjs');
+  fs.writeFileSync(fx, "const test = require('node:test');\ntest('boom', () => { process.stderr.write('  hook-output: expected a pass; status=0 ms=7 stdout=\"\" stderr=\"x\"\\n'); throw new Error('boom'); });\n");
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT; // a nested `node --test` must not act as a child reporter
+  const r = spawnSync('bash', [path.join(__dirname, 'run.sh'), fx], { encoding: 'utf8', env });
+  assert.notStrictEqual(r.status, 0, 'the fixture is red, so run.sh must exit non-zero');
+  assert.match(r.stdout, /^FAIL boom$/m);
+  assert.match(r.stdout, /hook-output: expected a pass; status=0 ms=7/, 'run.sh stdout: ' + r.stdout);
 });
 
 test('git not found: edit is never silent, is kept, and is checked once git is back', () => {
@@ -466,9 +538,10 @@ test('git not found: edit is never silent, is kept, and is checked once git is b
   assert.ok(blocked(stop(s, repo, CLAIM)));
 });
 
-test('git not found at the end of the turn: pass with a message', () => {
+test('git not found at the end of the turn with a passing run: pass with a message', () => {
   const s = sid(), repo = mkRepo();
   edit(s, repo, 'a.py', 'x = 2\n');
+  greenRun(s, repo); // a passing run exists; without one the claim is blocked whatever git says
   const st = stop(s, repo, CLAIM, {}, noGit);
   assert.ok(passed(st));
   assert.match(st.stderr, /proof-gate/, 'stderr: ' + JSON.stringify(st.stderr));
@@ -511,7 +584,7 @@ test('icon: square PNG, 512-2048 px, under 2 MB', () => {
   assert.ok(w >= 512 && w <= 2048, 'icon side out of 512-2048: ' + w);
 });
 
-test('version: plugin.json is 1.0.4', () => {
+test('version: plugin.json is 1.0.5', () => {
   const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.strictEqual(p.version, '1.0.4');
+  assert.strictEqual(p.version, '1.0.5');
 });

@@ -374,12 +374,18 @@ function handleStop(p) {
   for (const [root, r] of repos) {
     if (userTs !== null && !(r.lastEdit && r.lastEdit.t >= userTs) && !named(msg, root)) continue;
     if (!fs.existsSync(root)) { process.stderr.write(`${TAG}: repo gone ${root}, check skipped\n`); continue; }
-    const fp = fingerprint(root);
+    // Compare with the current code when git answers. A failure here concerns THIS repo only: the other
+    // repos are still checked. Without any green run the answer is "block" whatever git says.
+    let fp, why = null;
+    try { fp = fingerprint(root); } catch (e) { why = gitWhy(e); }
+    const hasGreen = r.proofs.some((x) => x.rc === 0);
+    if (why && hasGreen) { process.stderr.write(`${TAG}: ${why} in repo ${root}: its passing test run could not be compared with the current code, so the claim there was not checked\n`); continue; }
     if (fp === null) { problems.push(`- repo ${root}: fingerprint incomplete: more than ${MAX_UNTRACKED} untracked code files, cannot verify the green run still applies (git-ignore generated files, or commit them)`); continue; }
-    if (r.proofs.some((x) => x.rc === 0 && x.fp === fp)) continue;
+    if (!why && r.proofs.some((x) => x.rc === 0 && x.fp === fp)) continue;
     const lp = r.proofs[r.proofs.length - 1];
+    const changed = !why && lp && lp.fp !== fp ? ' (code changed since)' : ''; // only when the fingerprint was really compared
     const proof = lp && lp.rc === 'UNVERIFIED' ? `a passing test run was seen ("${lp.cmd}" at ${hhmm(lp.t)}) but ${lp.why}, so it could not be tied to the code and does not count: run the tests again`
-      : lp ? `last proof: "${lp.cmd}" rc=${lp.rc === 'ZERO_TEST' ? '0 but zero tests ran (does not count)' : lp.rc} at ${hhmm(lp.t)}${lp.fp === fp ? '' : ' (code changed since)'}` : 'no passing test run recorded';
+      : lp ? `last proof: "${lp.cmd}" rc=${lp.rc === 'ZERO_TEST' ? '0 but zero tests ran (does not count)' : lp.rc} at ${hhmm(lp.t)}${changed}` : 'no passing test run recorded';
     problems.push(`- repo ${root}: last edited file ${r.lastEdit.file} at ${hhmm(r.lastEdit.t)}; ${proof}`);
   }
   if (!problems.length) return;
