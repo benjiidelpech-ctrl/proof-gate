@@ -352,3 +352,21 @@ test('files under ignored directories (node_modules) do not count toward the cap
   bash(s, repo, 'pytest -q', '3 passed in 0.1s');
   assert.ok(passed(stop(s, repo, 'Done, all tests pass.')));
 });
+
+// Directory listing: the icon is read from .claude-plugin/icon.png on first submission.
+test('icon: square PNG, 512-2048 px, under 2 MB', () => {
+  const f = path.join(__dirname, '..', '.claude-plugin', 'icon.png');
+  assert.ok(fs.existsSync(f), 'missing .claude-plugin/icon.png');
+  const b = fs.readFileSync(f);
+  assert.ok(b.length < 2 * 1024 * 1024, 'icon is 2 MB or more');
+  assert.strictEqual(b.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'not a PNG');
+  assert.strictEqual(b.subarray(12, 16).toString('latin1'), 'IHDR');
+  const w = b.readUInt32BE(16), h = b.readUInt32BE(20);
+  assert.strictEqual(w, h, 'icon is not square');
+  assert.ok(w >= 512 && w <= 2048, 'icon side out of 512-2048: ' + w);
+});
+
+test('version: plugin.json is 1.0.3', () => {
+  const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.strictEqual(p.version, '1.0.3');
+});
