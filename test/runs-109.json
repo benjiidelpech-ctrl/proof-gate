@@ -1,0 +1,42 @@
+[
+ {
+  "real": true,
+  "tool": "Gradle 9.3.1",
+  "cmd": "gradle test",
+  "rc": 0,
+  "zero": true,
+  "out": "> Task :compileJava\n> Task :processResources NO-SOURCE\n> Task :classes\n> Task :compileTestJava NO-SOURCE\n> Task :processTestResources NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test NO-SOURCE\nBUILD SUCCESSFUL in 2s"
+ },
+ {
+  "real": true,
+  "tool": "Gradle 9.3.1",
+  "cmd": "gradle test",
+  "rc": 0,
+  "zero": false,
+  "out": "> Task :compileJava UP-TO-DATE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava\n> Task :processTestResources NO-SOURCE\n> Task :testClasses\n> Task :test\nBUILD SUCCESSFUL in 3s"
+ },
+ {
+  "real": true,
+  "tool": "Gradle 9.3.1",
+  "cmd": "gradle test",
+  "rc": 0,
+  "zero": false,
+  "out": "> Task :compileJava UP-TO-DATE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava UP-TO-DATE\n> Task :processTestResources NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test UP-TO-DATE\nBUILD SUCCESSFUL in 2s"
+ },
+ {
+  "real": true,
+  "tool": "Gradle 9.3.1",
+  "cmd": "gradle clean test --build-cache",
+  "rc": 0,
+  "zero": false,
+  "out": "> Task :clean\n> Task :compileJava FROM-CACHE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava FROM-CACHE\n> Task :processTestResources NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test FROM-CACHE\nBUILD SUCCESSFUL in 2s"
+ },
+ {
+  "real": true,
+  "tool": "Maven 3",
+  "cmd": "mvn test -DskipTests",
+  "rc": 0,
+  "zero": true,
+  "out": "[INFO] Tests are skipped.\n[INFO] BUILD SUCCESS"
+ }
+]

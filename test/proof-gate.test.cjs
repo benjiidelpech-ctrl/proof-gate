@@ -1088,7 +1088,7 @@ const SECOND = [
   ['scalatest', 'passed', '[info] Tests: succeeded 3, failed 0, canceled 0, ignored 0, pending 0\n[info] All tests passed.\n', false],
   ['gradle --info', 'ran with PASSED lines', '> Task :test\nGradle Test Run :test > Gradle Test Executor 1 > ATest > works() PASSED\nFinished generating test XML results (0.001 secs)\nBUILD SUCCESSFUL in 3s\n', false],
   ['unknown runner', 'a "N passed" line the table does not know', 'suite x\n7 passed, 0 failed\n', false],
-  ['unknown runner', 'a "0 passed" line only: 1.0.8, an unknown format cannot say zero', 'suite x\n0 passed, 0 failed\n', false],
+  ['unknown runner', 'a "0 passed, 0 failed" line: 1.0.9, a written zero count of passed tests is refused even in an unknown format', 'suite x\n0 passed, 0 failed\n', true],
 ];
 test('1.0.7 known zero line next to a success line: written fixtures of 15+ more runners, honest runs are accepted, zero runs refused', () => {
   const bad = SECOND.filter(([, , out, zero]) => zeroRun(out) !== zero).map(([r, w]) => `${r}: ${w}`);
@@ -1197,10 +1197,6 @@ test('1.0.7 non-regression, both ways: cargo with tests passed AND a later "runn
 // it can say zero only if the command names its tool). A positive count of passed tests is a proof whatever the kind.
 const { RUNNER_LINES, RAW_RUNNER_LINES, TOOL } = require(SCRIPT);
 const HOME = 'bash test/run.sh';
-test('1.0.8 version: plugin.json is 1.0.8', () => {
-  const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.strictEqual(p.version, '1.0.8');
-});
 const HONEST = [ // an honest home-made script, rc 0: never refused
   'PASS a\nPASS b\n1 skipped\n', '0 skipped\n5 ok\n', 'all good\n0 tests failed\n', 'Total tests: 5 ok\n',
   'Running 5 tests\nok 1\nok 2\nall good\n', 'Collected 3 files\nall checks ok\n', '1 tests skipped\nall good\n', '0 tests broken\n',
@@ -1246,9 +1242,10 @@ test('1.0.8 a count below zero by subtraction is zero, not an ignored line (1.0.
 });
 // THE PROPERTY: every banal line of the table, said alone, is refused under the command of its tool and accepted under a home-made
 // script. A new entry without a kind, or without a sample here, fails the suite.
-const CMDS = { pytest: 'pytest -q', cargo: 'cargo test', playwright: 'npx playwright test', ava: 'npx ava', dotnet: 'dotnet test', bun: 'bun test', busted: 'busted' };
+const CMDS = { node: 'node --test', django: 'python manage.py test', pytest: 'pytest -q', cargo: 'cargo test', playwright: 'npx playwright test', ava: 'npx ava', dotnet: 'dotnet test', bun: 'bun test', busted: 'busted' };
 const BANAL = { // tool -> one line per banal entry that says zero
-  pytest: ['collected 0 items', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks'], playwright: ['3 skipped'],
+  node: ['# tests 2'], django: ['Found 5 test(s).'],
+  pytest: ['collected 0 items', '2 tests collected in 0.00s', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks', 'Starting 5 tests across 2 binaries'], playwright: ['3 skipped'],
   dotnet: ['Passed: 0', 'succeeded: 0', 'Total tests: 0'], bun: ['0 pass'], ava: ['0 tests passed', '2 tests skipped'], busted: ['0 successes'],
 };
 const entryOf = (line) => [...RAW_RUNNER_LINES, ...RUNNER_LINES].find(([re]) => re.test(line)) || [];
@@ -1299,8 +1296,106 @@ test('1.0.8 end to end: dotnet --filter and make test with nothing to do never l
 });
 test('README 1.0.8: the promise is the rule, the limits are named', () => {
   const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
-  assert.match(t, /says that no test ran is refused/);
+  assert.match(t, /says that no test passed/);
   assert.match(t, /positive count of passed tests is a proof/);
   assert.match(t, /otherwise the exit code decides/);
   for (const lim of ['eslint', 'silent', 'pnpm -r test', 'translated']) assert.ok(t.includes(lim), lim);
+});
+
+// ---- 1.0.9: "absent" is not "zero". A line refuses only when it SAYS no test passed: a written count of zero passed tests, only tests
+// not executed (with their word), a phrase of absence, or an announcement under the tool that prints it. Any other line is ignored.
+const HONEST109 = [
+  'Test result: OK', 'Test result: PASS', 'test result: success', 'Test result: 5/5', 'Test results: all good',
+  '12 tests in 0.4s', '5 tests ok in 1.2s', '12 checks OK in 0.4s', '5 files checked in 0.3s', '3 suites done in 2s', '36 assertions in 0.01s', '12 tests completed in 3s', '5 ok, 0 ko in 1s', '8 scenarios in 12s',
+  'Tests: 12 total', 'Tests: 5 total, 0 failed', 'Tests: 5 ok, 0 ko, 5 total', 'Tests: 12', 'Tests: 12 ok', 'Tests: OK', 'Tests OK', 'Tests 12 (12)',
+  'Results (0.5s): all ok', 'Results: 12 ok', 'Summary: 12 ok, 0 ko', 'Summary [0.5s] 5 tests run: all ok',
+  '# tests 5\n# ok', 'ok 1 - a\nok 2 - b\n1..2\n# tests 2', '# tests 5', '# 5 tests',
+  'Executed 5 tests', 'Executed 5 tests in 1s', 'Executed 5 checks', 'Ran 5 tests', 'Ran 5 tests in 0.2s', 'Ran all tests', 'Done: 5 tests', 'DONE 5 tests', 'DONE 5 tests, 5 ok',
+  'Test run with 5 tests: ok', 'Found 5 test files', 'Found 5 test(s)', 'Found 0 tests failing', 'Starting 5 tests', 'Starting tests', 'Starting 5 tests across 2 folders',
+  'No tests failed', 'No test failed', 'No failures', 'no test was skipped', 'No tests left to fix', 'no tests broken', 'No specs skipped', 'No test files changed',
+  'Passing: yes', 'Passed: yes', 'Passed!', 'Passed: 5', 'passed=5 failed=0', 'PASS: 5  FAIL: 0', 'PASS 5', '5/5 PASS', '5 PASS, 0 FAIL', 'OK (5)', 'OK (5 checks)', 'OK (5 tests)', 'OK',
+  '100% tests passed', '100% tests passed!', '5 runs, 0 failures', '5 runs, 5 assertions', '5 tests, 5 assertions', '5 tests, 0 failures', '5 examples, 0 failures', '5 specs, 0 failures',
+  '5 examples ok', '5 tests run, 0 failed', '5 tests run', '5 tests OK', '5 tests', 'All 5 tests OK', 'All tests OK', 'all tests pass', 'Test passed', 'Tests passed', 'Tests passed: 5', 'Tests run: 5', 'Tests run: 5, 0 failures',
+  'Tests run: 5, passed: 5', 'Files=2, Tests=5', '5 successes, 0 failures', '0 failed', '0 failures', '0 errors', '0 tests failed, 5 ok', '0 tests skipped', '0 test failures', '0 failed tests',
+  "make: Nothing to be done for `all'.\nPASS a", "make[1]: 'test' is up to date.\nPASS a", "make: `build' is up to date.\nPASS a", 'lib NO-SOURCE\nPASS a',
+  'Suite 1: 5 ok', 'Snapshots: 0 total\nPASS a', 'Test Files: 5 ok', 'running 5 tests', 'running tests', 'collected 5 fixtures', 'collecting fixtures', 'skipped: 0', '0 skipped', '1 skipped', '1 skipped, 4 ok', '3 skipped in CI\nPASS a',
+];
+test('1.0.9 honest lines a home-made script can print are accepted (25 of them were refused by 1.0.8, accepted by 1.0.2)', () => {
+  const refused = HONEST109.filter((t) => zeroRun(t, HOME));
+  assert.deepStrictEqual(refused, [], 'refused although they say no zero');
+});
+test('1.0.9 gradle: NO-SOURCE counts only on a task that runs tests; UP-TO-DATE and FROM-CACHE count like go (cached)', () => {
+  for (const out of ['> Task :processResources NO-SOURCE\n> Task :test UP-TO-DATE\n', '> Task :processResources NO-SOURCE\n> Task :test FROM-CACHE\n',
+    '> Task :processTestResources NO-SOURCE\n> Task :compileTestJava NO-SOURCE\n> Task :compileTestKotlin NO-SOURCE\n> Task :test\n',
+    '> Task :app:processResources NO-SOURCE\n> Task :app:test UP-TO-DATE\n']) assert.strictEqual(zeroRun(out, './gradlew test'), false, out);
+  for (const out of ['> Task :test NO-SOURCE\n', '> Task :app:test NO-SOURCE\n', '> Task :integrationTest NO-SOURCE\n', '> Task :processResources NO-SOURCE\n> Task :test NO-SOURCE\n'])
+    assert.strictEqual(zeroRun(out, './gradlew test'), true, out);
+});
+test('1.0.9 maven: "Tests are skipped." is a phrase of absence', () => {
+  assert.strictEqual(zeroRun('[INFO] Tests are skipped.\n[INFO] BUILD SUCCESS\n', 'mvn package'), true);
+  assert.strictEqual(zeroRun('[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n', 'mvn test'), false);
+});
+test('1.0.9 an announcement refuses only under the tool that prints it', () => {
+  for (const [cmd, out] of [['pytest --collect-only', 'collected 12 items\n'], ['cargo test -- --list', '12 tests, 0 benchmarks\n'], ['node --test', '# tests 2\n'],
+    ['python manage.py test', 'Found 5 test(s).\n'], ['cargo nextest run', 'Starting 5 tests across 2 binaries\n']]) {
+    assert.strictEqual(zeroRun(out, cmd), true, cmd);
+    assert.strictEqual(zeroRun(out, HOME), false, cmd + ' under a script');
+  }
+});
+// THE INVARIANT (1.0.9): an output with no written zero, no word of a test not executed and no phrase of absence, run by a command that
+// names no known tool, is never refused. Lines are generated from the forms of the table, positive numbers, the pass field removed
+// or replaced by an unknown word. Fixed seed.
+function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const WORDS = ['ok', 'ko', 'good', 'checks', 'assertions', 'tests', 'test', 'files', 'fixtures', 'scenarios', 'folders', 'items', 'logs', 'specs', 'examples', 'runs', 'steps', 'cases', 'done', 'green', 'verified', 'failed', 'failures', 'errors', 'warnings'];
+const FORMS = [
+  '#n #w in #ts', 'Tests: #n total', 'Tests: #n #w, #n total', 'Tests: #n #w', 'Tests  #n #w (#n)', 'test result: #w', 'test result: #w. #n #w; #n #w',
+  'Results (#ts): #w', 'Results (#ts):', 'Summary [ #ts] #n tests run: #w', 'Summary [ #ts] #n tests run', '# tests #n', '# #n tests', '# #w #n', 'Executed #n #w', 'Executed #n tests in #ts',
+  'Executed #n of #n', 'DONE #n tests', 'DONE #n tests, #n #w', '#n% tests passed', '#n% #w', 'Found #n test(s)', 'Found #n tests #w', 'Starting #n tests across #n #w', 'running #n tests',
+  'collected #n items', 'collected #n #w', 'Total tests: #n', 'Total tests: #n #w', '#n #w', '#n #w, #n #w', 'Passed: #n', 'Passed! #w', 'Passing: #n', 'Tests passed: #n',
+  'Tests run: #n', 'Tests run: #n, #w', 'Tests run: #n, #w: #n', 'OK (#n #w)', 'OK (#n tests)', 'OK', 'Ran #n #w', 'Ran #n tests in #ts', 'Ran all tests', 'Files=#n, #w', 'Tests: #n, #w',
+  '#n runs, #n #w', '#n tests, #n #w', '#n specs, #n #w', '#n examples, #n #w', 'Test run with #n #w', 'Test case #n: #w', 'Suite #w: #n #w', 'Test Files  #n #w (#n)',
+  'ok #n - #w', '1..#n', 'make: #w', 'Task :#w', '> Task :#w #w', '#w NO-SOURCE', 'Tests #w', 'All #n #w', 'All tests #w', '#n pass', '#n fail', 'pass=#n fail=#n', '#n/#n',
+];
+test('1.0.9 invariant: no written zero, no word of a test not executed, no phrase of absence => never refused (2500+ generated outputs)', () => {
+  const r = rng(20261219), pick = (a) => a[Math.floor(r() * a.length)], n = () => 1 + Math.floor(r() * 40);
+  const line = () => pick(FORMS).replace(/#n/g, () => String(n())).replace(/#w/g, () => pick(WORDS)).replace(/#t/g, () => (r() * 9 + 0.1).toFixed(2));
+  const bad = [];
+  let total = 0, judged = 0;
+  for (let i = 0; i < 1800; i++) {
+    const out = Array.from({ length: 1 + Math.floor(r() * 3) }, line).join('\n');
+    total += out.split('\n').length;
+    if (/\b0\b|\bno test|skip|pending|ignored|todo|deselected|xfail|excluded|NO-SOURCE/i.test(out.replace(/\b\d+\.\d+\b/g, ''))) continue; // outside the premise
+    judged++;
+    if (zeroRun(out, HOME)) bad.push(out);
+  }
+  assert.ok(total >= 2000 && judged >= 1000, 'lines generated: ' + total + ', outputs judged: ' + judged);
+  assert.deepStrictEqual(bad.slice(0, 5), [], bad.length + ' outputs refused');
+});
+test('1.0.9 README: a line refuses only when it says no test passed', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.match(t, /refuses only what the output says/);
+  assert.match(t, /UP-TO-DATE/);
+  assert.match(t, /NO-SOURCE/);
+  assert.match(t, /ignored: the exit code decides/);
+});
+test('1.0.9 version', () => { assert.strictEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version, '1.0.9'); });
+// 1.0.9 mutation survivors: each line below pins one branch of summary() / the gradle rule / the nextest tool name.
+test('1.0.9 summary branches: only not-executed words refuse; a foreign word makes the line ignored', () => {
+  const z = (t, c = 'bash t.sh') => isZeroTestRun(t, c);
+  assert.strictEqual(z('3 pending in 0.1s'), true);
+  assert.strictEqual(z('3 skipped, 3 tests in 0.2s'), true);
+  assert.strictEqual(z('2 skipped, 5 widgets in 0.4s'), false);
+});
+test('1.0.9 gradle: NO-SOURCE on resource and test-compile tasks is not a zero run; nextest is named by its own name', () => {
+  assert.strictEqual(isZeroTestRun('> Task :processResources NO-SOURCE\n> Task :compileTestJava NO-SOURCE', 'gradle build'), false);
+  assert.strictEqual(isZeroTestRun('Starting 5 tests across 2 binaries', 'nextest run'), true);
+  assert.strictEqual(isZeroTestRun('Starting 5 tests across 2 binaries', 'bash t.sh'), false);
+});
+// Real Gradle and Maven runs on this machine (gradle 9.3.1 offline, a tiny project with one JUnit test; Maven could run only with
+// -DskipTests: the surefire-junit4 provider is not in the local repository and nothing was downloaded). See test/runs-109.json.
+const REAL109 = JSON.parse(fs.readFileSync(path.join(__dirname, 'runs-109.json'), 'utf8'));
+test('1.0.9 real runs: no test source or -DskipTests is refused; :test executed, UP-TO-DATE and FROM-CACHE are accepted', () => {
+  const bad = REAL109.filter((o) => zeroRun(o.out, o.cmd) !== o.zero).map((o) => o.cmd + ' ' + JSON.stringify(o.out));
+  assert.deepStrictEqual(bad, []);
+  assert.ok(REAL109.some((o) => /:test FROM-CACHE/.test(o.out)) && REAL109.some((o) => /:test UP-TO-DATE/.test(o.out)));
 });

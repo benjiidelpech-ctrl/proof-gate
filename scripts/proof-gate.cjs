@@ -105,29 +105,49 @@ const BLOCKED_RE = /BLOCKED(?![A-Za-z])[\s:\-\u2014\u2013(]*[^\s:\-\u2014\u2013(
 // under `npm test` or `make test`. A key of TOOL = BANAL: a form a home-made script can print too ("2 skipped", "Total tests: 5",
 // "running 3 tests"); it can say zero only if the command run names that tool, else it is ignored. No kind = banal, no tool.
 // A skipped, ignored, pending, filtered or xfailed test is not passed. Several modules or crates: one with passed tests is enough.
-const N = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : 0);
-const cnt = (d, word) => N(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+// ABSENT IS NOT ZERO. N() reads a count that may be missing and counts as 0 ("0 failures" left out): good for what is subtracted.
+// F() reads the count a line must WRITE to be read at all: if it is missing the line is IGNORED (IGN), never "zero tests".
 const IGN = -Infinity; // the line is IGNORED: neither counted nor "known"
+const N = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : 0);
+const F = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : IGN);
+const cnt = (d, word) => N(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+const got = (d, word) => F(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+// A summary of counted words ("2 passed, 1 skipped in 0.4s", "Tests: 3 skipped, 3 total") says zero only when it SAYS no test passed:
+// a written count of passed tests that is zero, or only tests not executed (skipped, pending...) covering the total if one is written.
+// "12 tests in 0.4s", "36 assertions in 0.01s", "Tests: 12 total" say nothing about passing: IGN, the exit code decides.
+function summary(d) {
+  if (/^no tests ran\b/i.test(d)) return 0;
+  let passed = null, skipped = 0, total = null, other = false;
+  for (const [, c, w] of d.matchAll(/(\d+)\s+([a-z][a-z-]*)/gi)) {
+    const k = parseInt(c, 10);
+    if (/^(?:passed|passing|pass|succeeded)$/i.test(w)) passed = (passed || 0) + k;
+    else if (/^(?:skipped|skips?|pending|ignored|todo|deselected|xfailed|excluded|omissions?|filtered)$/i.test(w)) skipped += k;
+    else if (/^(?:total|tests?|specs?|examples?|items?|runs?|cases?)$/i.test(w)) total = Math.max(total === null ? 0 : total, k);
+    else other = true;
+  }
+  if (passed !== null) return passed;
+  if (other) return IGN;
+  return (total === null ? skipped > 0 : skipped === total) ? 0 : IGN;
+}
 const TOOL = {
-  pytest: /\b(?:pytest|py\.test|tox|nox)\b/, cargo: /\bcargo\b/, playwright: /\bplaywright\b/, ava: /\bava\b/,
+  node: /\bnode\b/, django: /\b(?:manage\.py|django)/, pytest: /\b(?:pytest|py\.test|tox|nox)\b/, cargo: /\b(?:cargo|nextest)\b/, playwright: /\bplaywright\b/, ava: /\bava\b/,
   dotnet: /\b(?:dotnet|vstest)\b/, bun: /\bbun\b/, busted: /\bbusted\b/,
 };
 const RUNNER_LINES = [
   // pytest: "2 passed, 1 skipped in 0.4s", "no tests ran in 0.00s", "2 deselected in 0.01s"; "collected 12 items", "2 tests collected in 0.00s" announce.
-  [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\s+in\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$/i, (d) => (/\bcollected\b/i.test(d) ? 0 : cnt(d, 'passed')), null],
-  [/^(?:collecting \.\.\. )?collected\b/i, () => 0, 'pytest'],
+  [/^(?:collecting \.\.\. )?collected\b|^\d+ tests? collected\b/i, () => 0, 'pytest'],
+  [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\s+in\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$|^Tests:\s.*\btotal\b|^Tests\s+\d.*\(\d+\)\s*$/i, summary, null],
   // go: "ok  pkg  0.005s", "ok  pkg  (cached)", with "[no tests to run]" when -run matched nothing; "?  pkg  [no test files]". Handled below.
   // cargo / libtest: "test result: ok. 1 passed; 0 failed; ..." counts; "running 2 tests" and "2 tests, 0 benchmarks" (--list) announce.
-  [/^test result:/i, (d) => cnt(d, 'passed'), null],
+  [/^test result:/i, (d) => got(d, 'passed'), null],
   [/^running \d+ tests?\b/i, () => 0, 'cargo'],
   [/^\d+ tests?, \d+ benchmarks?\b/i, () => 0, 'cargo'],
-  // jest: "Tests:  1 skipped, 2 passed, 3 total"; vitest: "Tests  1 passed | 1 skipped (2)"
-  [/^Tests:\s.*\btotal\b/i, (d) => cnt(d, 'passed'), null],
+  // jest "Tests:  1 skipped, 2 passed, 3 total" and vitest "Tests  1 passed | 1 skipped (2)" are read by summary(), with the pytest line above.
   // suites, files, snapshots, assertions, checks, cases are not tests: such a line is IGNORED. A home-made script prints "Suite auth: ok".
   [/^(?:Test Suites?|Test Files?|Suites?|Snapshots?|Assertions?|Checks?|Test Cases?)\b/i, () => IGN, null],
-  [/^Tests\s+\d.*\(\d+\)\s*$/, (d) => cnt(d, 'passed'), null],
   // ONE rule for "no test ran" in words: [there are] no [matching] test(s)/spec(s)/test file(s)/test case(s) + an absence verb. "No tests failed" is not one.
-  [/^(?:(?:warn(?:ing)?|error):\s*)*(?:there (?:is|are|were) )?no (?:matching )?(?:tests?|specs?|test (?:files?|cases?))\s+(?:(?:is|are|was|were)\s+)?(?:found|match(?:es|ed)?|to run|ran|run|executed|collected|selected|available|discovered)\b/i, () => 0, null],
+  // Maven's "Tests are skipped." is one of them.
+  [/^(?:(?:warn(?:ing)?|error):\s*)*(?:(?:there (?:is|are|were) )?no (?:matching )?(?:tests?|specs?|test (?:files?|cases?))\s+(?:(?:is|are|was|were)\s+)?(?:found|match(?:es|ed)?|to run|ran|run|executed|collected|selected|available|discovered)\b|tests are skipped\.?$)/i, () => 0, null],
   // make with nothing to do for the test target (top level only: not "make[1]:"), pnpm with no project selected
   [/^make: (?:Nothing to be done for [`'\u2018"]test['\u2019"]|[`'\u2018"]test['\u2019"] is up to date)\.?$/, () => 0, null],
   [/^No projects matched the filters\b/, () => 0, null],
@@ -141,11 +161,12 @@ const RUNNER_LINES = [
   [/^\d+ tests?, \d+ failures?\b/i, (d) => cnt(d, 'tests?') - cnt(d, 'failures?') - cnt(d, 'skipped') - cnt(d, 'excluded') - cnt(d, 'invalid'), null],
   // maven / surefire: "Tests run: 5, Failures: 0, Errors: 0, Skipped: 1"
   [/^Tests run:\s*\d+/i, (d) => N(/Tests run:\s*(\d+)/i.exec(d)) - N(/Failures:\s*(\d+)/i.exec(d)) - N(/Errors:\s*(\d+)/i.exec(d)) - N(/Skipped:\s*(\d+)/i.exec(d)), null],
-  // gradle: "Task :test NO-SOURCE" ran nothing; "Task :test" that ran prints nothing more: counted as executed.
-  [/^(?:Task\s+)?\S+\s+NO-SOURCE\b/, () => 0, null], [/^Task\s+\S*test\S*$/i, () => 1, null],
+  // gradle, on a task that runs tests (":test", ":app:integrationTest"; not processResources, compileTestJava...): NO-SOURCE ran nothing;
+  // a bare "Task :test", UP-TO-DATE or FROM-CACHE counts as executed (the build already ran them, like go's "(cached)").
+  [/^(?:Task\s+(?:\S*:)?\w*tests?(?:\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE))?|(?:\S*:)?\w*tests?\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE))$/i, (d) => (/NO-SOURCE$/.test(d) ? 0 : 1), null],
   // dotnet: "Passed!  - Failed: 0, Passed: 5, ..."; "Total tests: 5" announces; "Test summary: total: 5, failed: 0, succeeded: 5, skipped: 0, duration: 1s"
   // and the same fields one per line ("succeeded: 5"): https://github.com/dotnet/sdk (src/Cli/dotnet/Commands/Test/MTP/Terminal/TerminalTestReporter.cs).
-  [/^(?:Passed|Failed|Skipped)!?\s+-\s+Failed:/i, (d) => N(/Passed:\s*(\d+)/i.exec(d)), null],
+  [/^(?:Passed|Failed|Skipped)!?\s+-\s+Failed:/i, (d) => F(/Passed:\s*(\d+)/i.exec(d)), null],
   [/^Test summary:.*\bsucceeded:\s*\d+/i, (d) => N(/succeeded:\s*(\d+)/i.exec(d)), null],
   [/^(?:Passed|succeeded):\s*\d+/i, (d) => N(/(?:Passed|succeeded):\s*(\d+)/i.exec(d)), 'dotnet'],
   [/^Total tests:\s*\d+/i, () => 0, 'dotnet'],
@@ -153,7 +174,7 @@ const RUNNER_LINES = [
   [/^OK \(\d+ tests?\b/, (d) => cnt(d, 'tests?'), null],
   [/^Tests:\s*\d+,\s*Assertions:/, (d) => N(/Tests:\s*(\d+)/.exec(d)) - cnt(d.replace(/(\w+): (\d+)/g, '$2 $1'), '(?:Skipped|Incomplete|Failures|Errors|Risky)'), null],
   // ctest: "100% tests passed, 0 tests failed out of 5"; swift: "Executed 3 tests, with 0 failures"
-  [/^\d+% tests passed\b/i, (d) => N(/out of (\d+)/i.exec(d)) - N(/(\d+) tests? failed/i.exec(d)), null],
+  [/^\d+% tests passed\b/i, (d) => F(/out of (\d+)/i.exec(d)) - N(/(\d+) tests? failed/i.exec(d)), null],
   [/^Executed \d+ tests?\b/i, (d) => cnt(d, 'tests?') - N(/with (\d+) failures?/i.exec(d)), null],
   // swift-testing (printed after the XCTest "Executed 0 tests" line): "Test run with 4 tests [in 2 suites] passed after 0.001 seconds."
   [/^Test run with (\d+) tests?\b/i, (d) => N(/^Test run with (\d+)/i.exec(d)), null],
@@ -166,11 +187,11 @@ const RUNNER_LINES = [
   [/^\d+ tests? (?:skipped|todo|failed|known failures?)\b/i, () => 0, 'ava'],
   [/^\d+ specs?, \d+ failures?\b/i, (d) => cnt(d, 'specs?') - cnt(d, 'failures?') - cnt(d, 'pending specs?'), null],
   // nextest: "Starting 5 tests across 2 binaries" announces; "Summary [ 0.010s] 5 tests run: 5 passed, 1 skipped" counts
-  [/^Starting \d+ tests? across \d+ binar(?:y|ies)\b/i, () => 0, null],
-  [/^Summary \[[^\]]*\]\s+\d+ tests? run\b/i, (d) => cnt(d, 'passed'), null],
+  [/^Starting \d+ tests? across \d+ binar(?:y|ies)\b/i, () => 0, 'cargo'],
+  [/^Summary \[[^\]]*\]\s+\d+ tests? run\b/i, (d) => got(d, 'passed'), null],
   // gotestsum: "DONE 5 tests, 2 skipped, 1 failure in 0.5s"; pytest-sugar: "Results (0.05s):" then "       2 passed"
   [/^DONE \d+ tests?\b/, (d) => cnt(d, 'tests?') - cnt(d, 'skipped') - cnt(d, 'failures?') - cnt(d, 'errors?'), null],
-  [/^Results \(\d+(?:\.\d+)?s\):/i, (d) => cnt(d, 'passed'), null],
+  [/^Results \(\d+(?:\.\d+)?s\):/i, (d) => got(d, 'passed'), null],
   [/^\d+ passed$/i, (d) => cnt(d, 'passed'), 'pytest'],
   // karma: "Executed 12 of 12 SUCCESS"; dart / flutter: "00:02 +3 ~1: All tests passed!"; eunit; busted; prove (perl); sbt; scalatest; cypress "| Passing: 3 |"
   [/\bExecuted \d+ of \d+/i, (d) => N(/Executed (\d+) of/i.exec(d)) - N(/(\d+) FAILED/.exec(d)), null],
@@ -180,12 +201,12 @@ const RUNNER_LINES = [
   [/^Files=\d+, Tests=\d+/, (d) => N(/Tests=(\d+)/.exec(d)), null], [/^Passed: Total \d+, Failed \d+, Errors \d+, Passed \d+/i, (d) => N(/, Passed (\d+)/i.exec(d)), null],
   [/^Tests: succeeded \d+/i, (d) => N(/succeeded (\d+)/i.exec(d)), null],
   [/\bPassing:\s*\d+/, (d) => N(/Passing:\s*(\d+)/.exec(d)), null],
-  // Django's announcement, exact form; "Found 5 tests" from a script is not one
-  [/^Found (?:\d+ test\(s\)\.?|0 tests?\b.*)$/, () => 0, null],
+  // Django: "Found 0 test(s)." is a written zero; "Found 5 test(s)." only announces (under manage.py). "Found 0 tests with problems" is neither.
+  [/^Found 0 tests?(?:\(s\))?\.?$/, () => 0, null], [/^Found \d+ test\(s\)\.?$/, () => 0, 'django'],
 ];
 const RAW_RUNNER_LINES = [
   // node --test (TAP "# pass 1", spec "\u2139 pass 1"); "# tests 1" announces.
-  [/^(?:#|\u2139)\s+tests\s+\d+/, () => 0, null],
+  [/^(?:#|\u2139)\s+tests\s+\d+/, () => 0, 'node'],
   [/^(?:#|\u2139)\s+pass\s+(\d+)/, (raw) => N(/pass\s+(\d+)/.exec(raw)), null],
   [/^\?\s+.*\[no test files\]\s*$/, () => 0, null],
   // swift-testing: "\u2714 Test run with 4 tests passed" (the mark is part of the line; a mark before a test NAME must stay a name)
@@ -221,7 +242,7 @@ function isZeroTestRun(text, cmd) {
     }
     // A success count in a format the table does not know ("7 passed", "3 tests passing") is read as passed tests: when the line
     // cannot be decided we prefer the reading that does not block an honest run. An unknown format never says zero.
-    if (hit === null && raw.length < 300 && (m = /\b(\d+)\s+(?:tests?\s+|specs?\s+|examples?\s+|scenarios?\s+)?(?:passed|passing|succeeded)\b/i.exec(d))) hit = N(m) || IGN;
+    if (hit === null && raw.length < 300 && (m = /\b(\d+)\s+(?:tests?\s+|specs?\s+|examples?\s+|scenarios?\s+)?(?:passed|passing|succeeded)\b/i.exec(d))) hit = N(m);
     if (hit === IGN) continue;
     if (hit !== null) { known = true; ran += Math.max(0, hit); }
   }
