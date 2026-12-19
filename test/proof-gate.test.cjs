@@ -1246,7 +1246,7 @@ const CMDS = { node: 'node --test', django: 'python manage.py test', pytest: 'py
 const BANAL = { // tool -> one line per banal entry that says zero
   node: ['# tests 2'], django: ['Found 5 test(s).'],
   pytest: ['collected 0 items', '2 tests collected in 0.00s', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks', 'Starting 5 tests across 2 binaries'], playwright: ['3 skipped'],
-  dotnet: ['Passed: 0', 'succeeded: 0', 'Total tests: 0'], bun: ['0 pass'], ava: ['0 tests passed', '2 tests skipped'], busted: ['0 successes'],
+  dotnet: ['Passed: 0', 'succeeded: 0', 'Total tests: 0'], bun: ['0 pass'], ava: ['2 tests skipped'], busted: ['0 successes'],
 };
 const entryOf = (line) => [...RAW_RUNNER_LINES, ...RUNNER_LINES].find(([re]) => re.test(line)) || [];
 test('1.0.8 property: every banal entry of the table says zero only under its tool', () => {
@@ -1378,7 +1378,6 @@ test('1.0.9 README: a line refuses only when it says no test passed', () => {
   assert.match(t, /NO-SOURCE/);
   assert.match(t, /ignored: the exit code decides/);
 });
-test('1.0.9 version', () => { assert.strictEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version, '1.0.9'); });
 // 1.0.9 mutation survivors: each line below pins one branch of summary() / the gradle rule / the nextest tool name.
 test('1.0.9 summary branches: only not-executed words refuse; a foreign word makes the line ignored', () => {
   const z = (t, c = 'bash t.sh') => isZeroTestRun(t, c);
@@ -1399,3 +1398,61 @@ test('1.0.9 real runs: no test source or -DskipTests is refused; :test executed,
   assert.deepStrictEqual(bad, []);
   assert.ok(REAL109.some((o) => /:test FROM-CACHE/.test(o.out)) && REAL109.some((o) => /:test UP-TO-DATE/.test(o.out)));
 });
+
+// ---- 1.0.10: a WHOLE line that says "zero tests" refuses, under any command. A line that counts only tests (with or without ran / run /
+// executed / passed) at zero says it; "0 tests failed", "0 tests skipped", "Found 0 tests with problems", "0 tests remaining" do not.
+const ZERO1010 = [
+  '0 tests', '0 tests run', 'Ran 0 tests', '0 tests passed', '0 tests executed', '0 tests.', '  0 tests (3ms)', '0 tests ran in 0.00s', '0 tests ran', '0 tests run in 3ms', '0 tests in 0.01s', 'Ran 0 tests in 0.000s', '[==========] 0 tests from 0 test cases ran.',
+  '[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.', '[  PASSED  ] 0 tests.',
+  ' Test Files  no tests\n      Tests  no tests',
+];
+const HONEST1010 = ['0 tests failed', '0 tests skipped', '0 tests broken', 'Found 0 tests with problems', '0 tests remaining', '0 passed',
+  '5 tests', '5 tests run', 'Ran 5 tests', '5 tests passed', '[==========] 5 tests from 2 test suites ran. (3 ms total)\n[  PASSED  ] 5 tests.', '[  PASSED  ] 5 tests.',
+  ' Test Files  1 passed (1)\n      Tests  2 passed (2)'];
+test('1.0.10 a whole line that says zero tests is refused under a script, npm test, make test and ctest -V', () => {
+  const bad = [];
+  for (const out of ZERO1010) for (const cmd of [HOME, 'npm test', 'make test', 'ctest -V']) if (!zeroRun('ok\n' + out + '\n', cmd)) bad.push(cmd + ' <- ' + JSON.stringify(out));
+  assert.deepStrictEqual(bad, []);
+});
+test('1.0.10 honest counterexamples: a count above zero, or a zero that is not "no test", is accepted', () => {
+  const bad = HONEST1010.filter((out) => zeroRun('ok\n' + out + '\nall good\n', HOME)).map((o) => JSON.stringify(o));
+  assert.deepStrictEqual(bad, []);
+  assert.strictEqual(zeroRun('0 tests\n3 tests passed\n', HOME), false, 'another line that counts a passed test wins');
+});
+// Same generated forms, number at zero (refused) and positive (accepted), with an honest line around.
+const FORMS1010 = ['#n tests', '#n tests run', 'Ran #n tests', '#n tests passed', '#n tests executed', '#n tests.', '#n tests (#t ms)', 'Ran #n tests in #ts',
+  '[==========] #n tests from #n test suites ran. (#n ms total)', '[  PASSED  ] #n tests.', 'Tests  #w'];
+test('1.0.10 invariant: the same generated forms are refused at zero and accepted when positive, with an honest line around', () => {
+  const r = rng(20261220), pick = (a) => a[Math.floor(r() * a.length)];
+  let refused = 0, accepted = 0;
+  const bad = [];
+  for (let i = 0; i < 600; i++) {
+    const form = pick(FORMS1010);
+    if (/#w/.test(form)) continue;
+    const around = pick(['all good', 'PASS login', 'done in 3 s', '12 checks OK']);
+    const zero = form.replace(/#n/, '0').replace(/#n/g, '0').replace(/#t/g, '0.01').replace(/#t/g, '1');
+    const pos = form.replace(/#n/g, () => String(1 + Math.floor(r() * 40))).replace(/#t/g, '1.5');
+    if (!zeroRun(around + '\n' + zero + '\n', HOME)) bad.push('should refuse: ' + zero); else refused++;
+    if (zeroRun(around + '\n' + pos + '\n', HOME)) bad.push('should accept: ' + pos); else accepted++;
+  }
+  assert.ok(refused >= 300 && accepted >= 300);
+  assert.deepStrictEqual(bad.slice(0, 5), []);
+});
+test('1.0.10 README: every example it says is refused is refused, every example it says is ignored is ignored', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  const refusedBullet = t.split('\n').find((l) => /\*A run is refused when/.test(l));
+  const ignoredBullet = t.split('\n').find((l) => /\*A line that does not say it is ignored/.test(l));
+  assert.ok(refusedBullet && ignoredBullet);
+  const quoted = (s) => [...s.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const [c123, c4] = refusedBullet.split('(4)');
+  const wrong = [];
+  for (const q of quoted(c123)) if (!zeroRun(q, HOME)) wrong.push('refused? ' + q);
+  const pairs = [...c4.matchAll(/`([^`]+)`:\s*"([^"]+)"/g)];
+  assert.ok(pairs.length >= 4);
+  for (const [, cmd, q] of pairs) { if (!zeroRun(q, cmd)) wrong.push('refused under ' + cmd + '? ' + q); if (zeroRun(q, HOME)) wrong.push('ignored under a script? ' + q); }
+  const head = ignoredBullet.split(': none says')[0];
+  for (const q of quoted(head)) if (zeroRun(q, HOME)) wrong.push('ignored? ' + q);
+  assert.ok(quoted(head).length >= 6);
+  assert.deepStrictEqual(wrong, []);
+});
+test('1.0.10 version', () => { assert.strictEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version, '1.0.10'); });

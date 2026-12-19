@@ -137,6 +137,12 @@ const RUNNER_LINES = [
   // pytest: "2 passed, 1 skipped in 0.4s", "no tests ran in 0.00s", "2 deselected in 0.01s"; "collected 12 items", "2 tests collected in 0.00s" announce.
   [/^(?:collecting \.\.\. )?collected\b|^\d+ tests? collected\b/i, () => 0, 'pytest'],
   [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\s+in\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$|^Tests:\s.*\btotal\b|^Tests\s+\d.*\(\d+\)\s*$/i, summary, null],
+  // A WHOLE line that counts only tests ("0 tests", "0 tests run", "Ran 0 tests", "0 tests passed", "0 tests ran in 0.00s", GoogleTest "[  PASSED  ] 0 tests.",
+  // "[==========] 0 tests from 0 test suites ran.", vitest "Tests  no tests") says zero when the count is zero, under any command. A count above zero says
+  // nothing ("5 tests", "Ran 5 tests") except with "passed" ("5 tests passed", "[  PASSED  ] 5 tests."): that counts. "0 tests failed" is not a whole line of this form.
+  [/^(?:Ran )?\d+ tests?(?: (?:run|ran|executed|passed))?\.?(?:\s+in\s+\d+(?:\.\d+)?m?s)?(?:\s*\([^)]*\))?$|^\[\s*PASSED\s*\]\s+\d+ tests?\.?$/i, (d) => (/passed\b/i.test(d) ? N(/(\d+)/.exec(d)) : N(/(\d+)/.exec(d)) === 0 ? 0 : IGN), null],
+  [/^\[=+\]\s+\d+ tests? from \d+ test (?:suites?|cases?) ran\b/i, (d) => (N(/(\d+)/.exec(d.replace(/^\[=+\]\s*/, ''))) === 0 ? 0 : IGN), null],
+  [/^Tests\s+no tests$/i, () => 0, null],
   // go: "ok  pkg  0.005s", "ok  pkg  (cached)", with "[no tests to run]" when -run matched nothing; "?  pkg  [no test files]". Handled below.
   // cargo / libtest: "test result: ok. 1 passed; 0 failed; ..." counts; "running 2 tests" and "2 tests, 0 benchmarks" (--list) announce.
   [/^test result:/i, (d) => got(d, 'passed'), null],
@@ -183,7 +189,6 @@ const RUNNER_LINES = [
   // bun: " 3 pass", " 1 skip"; ava: "3 tests passed", "2 tests skipped"; jasmine: "12 specs, 0 failures, 1 pending spec"
   [/^\d+ pass$/i, (d) => cnt(d, 'pass'), 'bun'],
   [/^\d+ (?:skip|fail|todo)$/i, () => IGN, null], // bun: only its "N pass" line decides
-  [/^\d+ tests? passed\b/i, (d) => cnt(d, 'tests?'), 'ava'],
   [/^\d+ tests? (?:skipped|todo|failed|known failures?)\b/i, () => 0, 'ava'],
   [/^\d+ specs?, \d+ failures?\b/i, (d) => cnt(d, 'specs?') - cnt(d, 'failures?') - cnt(d, 'pending specs?'), null],
   // nextest: "Starting 5 tests across 2 binaries" announces; "Summary [ 0.010s] 5 tests run: 5 passed, 1 skipped" counts
