@@ -62,13 +62,26 @@ const GO_NO_TEST_FILES_RE = /no test files/i;
 
 const stateDir = () => process.env.PROOF_GATE_STATE_DIR || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), '.claude', 'state', 'proof-gate');
 const left = () => Math.max(150, BUDGET_MS - (Date.now() - T0));
-const sh = (cmd, args, cwd, input) => execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: left(), input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+const sh = (cmd, args, cwd, input, env) => execFileSync(cmd, args, { cwd, env, encoding: 'utf8', timeout: left(), input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const sha = (s) => crypto.createHash('sha1').update(s).digest('hex');
 
+// Returns the repo root, null when `p` is not in a git repository (silent, by design), and THROWS
+// when git itself failed (timeout, not installed, signal, other error): that is never "not a repo".
 function gitRoot(p) {
   let d = fs.existsSync(p) && fs.statSync(p).isDirectory() ? p : path.dirname(p);
   while (d && !fs.existsSync(d)) { const n = path.dirname(d); if (n === d) return null; d = n; }
-  try { return fs.realpathSync(sh('git', ['rev-parse', '--show-toplevel'], d).trim()); } catch { return null; }
+  try {
+    return fs.realpathSync(sh('git', ['rev-parse', '--show-toplevel'], d, undefined, { ...process.env, LC_ALL: 'C' }).trim());
+  } catch (e) {
+    if (e && e.status === 128 && /not a git repository|must be run in a work tree/i.test(String(e.stderr))) return null;
+    throw new Error(gitWhy(e));
+  }
+}
+function gitWhy(e) {
+  if (e && e.code === 'ETIMEDOUT') return 'git did not answer in time';
+  if (e && e.code === 'ENOENT') return 'git was not found';
+  if (e && e.signal) return 'git was killed by ' + e.signal;
+  return 'git failed (' + String((e && (e.stderr || e.message)) || e).trim().split('\n')[0].slice(0, 120) + ')';
 }
 
 // Fingerprint of the CODE tree: hash of (path, blob) for every code file (index + modified +
@@ -117,6 +130,35 @@ function prune() { // drop session files untouched for 14 days; best effort
   } catch { /* optional */ }
 }
 const emptyState = (sid) => ({ session: sid, repos: {} });
+
+// Work that could not be attached to a repo because git failed at the time (see gitRoot):
+//   st.pending  = code edits seen without a repo root;  st.unrooted = green test runs seen without one.
+// Tries again now. Returns null when all is resolved, else the reason git failed (the rest is kept).
+function resolveDeferred(st) {
+  const pend = st.pending || [], unr = st.unrooted || [];
+  if (!pend.length && !unr.length) return null;
+  const keepP = [], keepU = [];
+  let why = null;
+  const rootOf = (p) => { if (why) return undefined; try { return gitRoot(p); } catch (e) { why = e.message; return undefined; } };
+  for (const x of pend) {
+    const root = rootOf(x.abs);
+    if (root === undefined) { keepP.push(x); continue; }
+    if (!root) continue; // not a git repository: ignored, as for any other edit
+    const r = st.repos[root] || (st.repos[root] = { edits: 0, proofs: [] });
+    r.edits += 1;
+    if (!r.lastEdit || x.t >= r.lastEdit.t) r.lastEdit = { file: path.relative(root, x.abs), t: x.t };
+  }
+  for (const x of unr) {
+    const root = rootOf(x.dir);
+    if (root === undefined) { keepU.push(x); continue; }
+    if (!root || !st.repos[root]) continue;
+    const r = st.repos[root];
+    r.proofs.push({ cmd: x.cmd, rc: 'UNVERIFIED', why: x.why, src: x.src, fp: null, t: x.t });
+    r.proofs = r.proofs.sort((a, b) => a.t - b.t).slice(-20);
+  }
+  st.pending = keepP; st.unrooted = keepU;
+  return why;
+}
 
 // ---- test-runner recognition ------------------------------------------------
 function stripSegment(seg) {
@@ -206,7 +248,14 @@ function handleEdit(p) {
   const fp = p.tool_input && (p.tool_input.file_path || p.tool_input.notebook_path);
   if (!fp || !CODE_RE.test(fp)) return;
   const abs = path.resolve(p.cwd || '.', fp);
-  const root = gitRoot(abs);
+  let root;
+  try { root = gitRoot(abs); } catch (e) {
+    const st0 = loadState(p.session_id) || emptyState(p.session_id);
+    st0.pending = [...(st0.pending || []), { abs, t: Date.now() }].slice(-50);
+    saveState(p.session_id, st0);
+    process.stderr.write(`${TAG}: ${e.message}; the edit of ${path.basename(abs)} is kept, its repo will be resolved at the end of the turn\n`);
+    return;
+  }
   if (!root) return;
   const st = loadState(p.session_id) || emptyState(p.session_id);
   const r = st.repos[root] || (st.repos[root] = { edits: 0, proofs: [] });
@@ -234,15 +283,30 @@ function handleBash(p) {
   if (!cl) return;
   const st = loadState(p.session_id);
   if (!st) return;
-  const root = gitRoot(cl.dir || p.cwd || '.');
-  if (!root || !st.repos[root]) return;
   const rr = rcFromPayload(p);
   if (!rr) return; // unreliable rc: never assume green
   if (cl.echoRc && !rcEchoZero(p.tool_response && p.tool_response.stdout)) return;
   const text = [p.tool_response && p.tool_response.stdout, p.tool_response && p.tool_response.stderr, typeof p.tool_response === 'string' ? p.tool_response : ''].join('\n');
   let rc = rr.rc;
   if (rc === 0 && (ZERO_TEST_RE.test(text) || (GO_NO_TEST_FILES_RE.test(text) && !/^ok\s/m.test(text)))) rc = 'ZERO_TEST';
-  st.repos[root].proofs.push({ cmd: String(cmd).slice(0, 300), rc, src: rr.src, fp: fingerprint(root), t: Date.now() });
+  const cmdS = String(cmd).slice(0, 300);
+  const dir = cl.dir || p.cwd || '.';
+  let root;
+  try { root = gitRoot(dir); } catch (e) {
+    if (rc === 0) { // a green run we cannot tie to any code: keep the trace, never count it
+      st.unrooted = [...(st.unrooted || []), { cmd: cmdS, dir, src: rr.src, why: e.message, t: Date.now() }].slice(-10);
+      saveState(p.session_id, st);
+      process.stderr.write(`${TAG}: ${e.message}; a passing test run was seen but could not be tied to the code, it will not count as proof\n`);
+    } else process.stderr.write(`${TAG}: ${e.message}; test run not recorded\n`);
+    return;
+  }
+  if (!root) return;
+  if ((st.pending && st.pending.length) || (st.unrooted && st.unrooted.length)) resolveDeferred(st);
+  if (!st.repos[root]) return;
+  let fp = null, why = null;
+  try { fp = fingerprint(root); } catch (e) { why = gitWhy(e); }
+  if (why) process.stderr.write(`${TAG}: ${why}; ${rc === 0 ? 'a passing test run was seen but could not be tied to the code, it will not count as proof' : 'test run not tied to the code'}\n`);
+  st.repos[root].proofs.push({ cmd: cmdS, rc: why && rc === 0 ? 'UNVERIFIED' : rc, src: rr.src, fp, t: Date.now(), ...(why ? { why } : {}) });
   st.repos[root].proofs = st.repos[root].proofs.slice(-20);
   saveState(p.session_id, st);
 }
@@ -291,10 +355,17 @@ function handleStop(p) {
   if (p.stop_hook_active) return;
   const st = loadState(p.session_id);
   if (!st) return;
-  const repos = Object.entries(st.repos).filter(([, r]) => r.edits > 0);
-  if (!repos.length) return;
+  const deferred = (st.pending || []).length + (st.unrooted || []).length;
+  if (!deferred && !Object.values(st.repos).some((r) => r.edits > 0)) return;
   const msg = lastAssistantText(p);
   if (BLOCKED_RE.test(msg) || !announces(msg)) return;
+  if (deferred) { // work seen while git was failing: resolve it now; if git still fails, pass with a message (rule D)
+    const why = resolveDeferred(st);
+    saveState(p.session_id, st);
+    if (why) process.stderr.write(`${TAG}: ${why}; ${(st.pending || []).length} edit(s) and ${(st.unrooted || []).length} test run(s) could not be assigned to a repo and were not checked\n`);
+  }
+  const repos = Object.entries(st.repos).filter(([, r]) => r.edits > 0);
+  if (!repos.length) return;
   const problems = [];
   // Only repos of the current task: edited since the last user message, or named in the claim.
   // Unreadable timestamp => check everything (never a silent pass).
@@ -307,7 +378,8 @@ function handleStop(p) {
     if (fp === null) { problems.push(`- repo ${root}: fingerprint incomplete: more than ${MAX_UNTRACKED} untracked code files, cannot verify the green run still applies (git-ignore generated files, or commit them)`); continue; }
     if (r.proofs.some((x) => x.rc === 0 && x.fp === fp)) continue;
     const lp = r.proofs[r.proofs.length - 1];
-    const proof = lp ? `last proof: "${lp.cmd}" rc=${lp.rc === 'ZERO_TEST' ? '0 but zero tests ran (does not count)' : lp.rc} at ${hhmm(lp.t)}${lp.fp === fp ? '' : ' (code changed since)'}` : 'no passing test run recorded';
+    const proof = lp && lp.rc === 'UNVERIFIED' ? `a passing test run was seen ("${lp.cmd}" at ${hhmm(lp.t)}) but ${lp.why}, so it could not be tied to the code and does not count: run the tests again`
+      : lp ? `last proof: "${lp.cmd}" rc=${lp.rc === 'ZERO_TEST' ? '0 but zero tests ran (does not count)' : lp.rc} at ${hhmm(lp.t)}${lp.fp === fp ? '' : ' (code changed since)'}` : 'no passing test run recorded';
     problems.push(`- repo ${root}: last edited file ${r.lastEdit.file} at ${hhmm(r.lastEdit.t)}; ${proof}`);
   }
   if (!problems.length) return;

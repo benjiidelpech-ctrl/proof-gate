@@ -32,18 +32,19 @@ function run(input, { raw, env } = {}) {
     encoding: 'utf8',
     env: { ...process.env, PROOF_GATE_STATE_DIR: STATE, ...(env || {}) },
   });
-  timings.push(Number(process.hrtime.bigint() - t0) / 1e6);
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  timings.push(ms);
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, ms: Math.round(ms) };
 }
 const sid = () => 'sess-' + (++seq);
-function edit(s, repo, file, content) {
+function edit(s, repo, file, content, opts) {
   const p = path.join(repo, file);
   fs.writeFileSync(p, content === undefined ? '# edit ' + Math.random() + '\n' : content);
-  return run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Edit', tool_input: { file_path: p } });
+  return run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Edit', tool_input: { file_path: p } }, opts);
 }
-function bash(s, repo, command, stdout = 'OK', extra = {}) {
+function bash(s, repo, command, stdout = 'OK', extra = {}, opts) {
   return run({ hook_event_name: 'PostToolUse', session_id: s, cwd: repo, tool_name: 'Bash',
-    tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false, ...extra } });
+    tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false, ...extra } }, opts);
 }
 function transcript(msg) {
   const f = path.join(ROOT, 't' + (++seq) + '.jsonl');
@@ -51,11 +52,17 @@ function transcript(msg) {
     JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: msg }] } }) + '\n');
   return f;
 }
-function stop(s, repo, msg, extra = {}) {
-  return run({ hook_event_name: 'Stop', session_id: s, cwd: repo, transcript_path: transcript(msg), stop_hook_active: false, ...extra });
+function stop(s, repo, msg, extra = {}, opts) {
+  return run({ hook_event_name: 'Stop', session_id: s, cwd: repo, transcript_path: transcript(msg), stop_hook_active: false, ...extra }, opts);
 }
-const blocked = (r) => r.status === 0 && r.stdout.trim() && JSON.parse(r.stdout).decision === 'block';
-const passed = (r) => r.status === 0 && !r.stdout.trim();
+// A failed passed()/blocked() prints what the hook actually returned, so a red run explains itself.
+function dump(r, expected) {
+  process.stderr.write(`  hook-output: expected ${expected}; status=${r.status} ms=${r.ms} stdout=${JSON.stringify(r.stdout)} stderr=${JSON.stringify(r.stderr)}\n`);
+  return false;
+}
+function isBlock(r) { try { return r.status === 0 && !!r.stdout.trim() && JSON.parse(r.stdout).decision === 'block'; } catch { return false; } }
+const blocked = (r) => isBlock(r) || dump(r, 'a block decision');
+const passed = (r) => (r.status === 0 && !r.stdout.trim()) || dump(r, 'a pass (exit 0, empty stdout)');
 const CLAIM = 'Fixed the bug, all tests pass.';
 
 test('session without edits: passes', () => {
@@ -353,6 +360,144 @@ test('files under ignored directories (node_modules) do not count toward the cap
   assert.ok(passed(stop(s, repo, 'Done, all tests pass.')));
 });
 
+// ---- slow or missing git: never silent, never a false "no test seen" -------------------------
+// A fake `git` first on PATH sleeps PG_SLOW seconds (only for subcommand PG_SLOW_ON when set), then runs the real one.
+const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const FAKE_BIN = path.join(ROOT, 'fakebin');
+fs.mkdirSync(FAKE_BIN, { recursive: true });
+fs.writeFileSync(path.join(FAKE_BIN, 'git'),
+  `#!/bin/sh\n[ -n "$PG_SLOW" ] && { [ -z "$PG_SLOW_ON" ] || [ "$1" = "$PG_SLOW_ON" ]; } && sleep "$PG_SLOW"\nexec "${REAL_GIT}" "$@"\n`, { mode: 0o755 });
+const NOGIT_BIN = path.join(ROOT, 'nogitbin');
+fs.mkdirSync(NOGIT_BIN, { recursive: true });
+fs.symlinkSync(process.execPath, path.join(NOGIT_BIN, 'node'));
+const slowGit = (on) => ({ env: { PATH: FAKE_BIN + path.delimiter + process.env.PATH, PG_SLOW: '3', ...(on ? { PG_SLOW_ON: on } : {}) } });
+const noGit = { env: { PATH: NOGIT_BIN } };
+const GREEN = 'Ran 4 tests\nOK';
+
+test('slow git, case B: green tests whose repo cannot be resolved are reported, then the block tells the truth', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const b = bash(s, repo, 'pnpm test', GREEN, {}, slowGit());
+  assert.strictEqual(b.status, 0);
+  assert.strictEqual(b.stdout.trim(), '', 'no stdout from a PostToolUse that could not resolve git');
+  assert.match(b.stderr, /proof-gate: .*git/i, 'must say on stderr that git did not answer: ' + JSON.stringify(b.stderr));
+  const st = stop(s, repo, CLAIM);
+  assert.ok(blocked(st));
+  const reason = JSON.parse(st.stdout).reason;
+  assert.doesNotMatch(reason, /no passing test run recorded/);
+  assert.match(reason, /passing test run was seen/);
+  assert.match(reason, /git did not answer in time/);
+  assert.match(reason, /run the tests again/i);
+});
+
+test('slow git, case B: the unattachable green run never counts as proof, even after the repo is resolved', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  bash(s, repo, 'pnpm test', GREEN, {}, slowGit());
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+  assert.ok(blocked(stop(s, repo, CLAIM)), 'still blocked on a second stop');
+  bash(s, repo, 'pnpm test', GREEN);
+  assert.ok(passed(stop(s, repo, CLAIM)), 'a fresh run with answering git is proof again');
+});
+
+test('slow git, case B (fingerprint): git answers rev-parse but ls-files is too slow', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const b = bash(s, repo, 'pnpm test', GREEN, {}, slowGit('ls-files'));
+  assert.strictEqual(b.status, 0);
+  assert.match(b.stderr, /proof-gate: .*git/i, 'stderr: ' + JSON.stringify(b.stderr));
+  const st = stop(s, repo, CLAIM);
+  assert.ok(blocked(st));
+  const reason = JSON.parse(st.stdout).reason;
+  assert.doesNotMatch(reason, /no passing test run recorded/);
+  assert.match(reason, /passing test run was seen/);
+  assert.match(reason, /git did not answer in time/);
+});
+
+test('slow git during a FAILING test run: not silent, nothing recorded as proof', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const b = bash(s, repo, 'pnpm test', 'FAIL', { exit_code: 1 }, slowGit());
+  assert.strictEqual(b.status, 0);
+  assert.match(b.stderr, /proof-gate: .*git.*not recorded/i, 'stderr: ' + JSON.stringify(b.stderr));
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+
+test('slow git, case C: an edit whose repo cannot be resolved is kept and checked at the end of the turn', () => {
+  const s = sid(), repo = mkRepo();
+  const e = edit(s, repo, 'a.py', 'x = 2\n', slowGit());
+  assert.strictEqual(e.status, 0);
+  assert.strictEqual(e.stdout.trim(), '');
+  assert.match(e.stderr, /proof-gate: .*git/i, 'stderr: ' + JSON.stringify(e.stderr));
+  assert.ok(blocked(stop(s, repo, CLAIM)), 'the edit was not lost: no test, so the claim is blocked');
+});
+
+test('slow git, case C: tests that pass after a lost edit make the claim pass', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n', slowGit());
+  bash(s, repo, 'pnpm test', GREEN);
+  assert.ok(passed(stop(s, repo, CLAIM)));
+});
+
+test('slow git, case C: still no answer from git at the end of the turn => pass with a message, no block loop', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n', slowGit());
+  const st = stop(s, repo, CLAIM, {}, slowGit());
+  assert.ok(passed(st));
+  assert.match(st.stderr, /proof-gate: .*git/i, 'stderr: ' + JSON.stringify(st.stderr));
+  const again = stop(s, repo, CLAIM, {}, slowGit());
+  assert.ok(passed(again), 'second stop passes too');
+});
+
+test('slow git, case D: slow git at the end of the turn passes with a message', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const st = stop(s, repo, CLAIM, {}, slowGit());
+  assert.ok(passed(st));
+  assert.match(st.stderr, /proof-gate/, 'stderr: ' + JSON.stringify(st.stderr));
+});
+
+test('git not found: edit is never silent, is kept, and is checked once git is back', () => {
+  const s = sid(), repo = mkRepo();
+  const e = edit(s, repo, 'a.py', 'x = 2\n', noGit);
+  assert.strictEqual(e.status, 0);
+  assert.strictEqual(e.stdout.trim(), '');
+  assert.match(e.stderr, /proof-gate: .*git/i, 'stderr: ' + JSON.stringify(e.stderr));
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+
+test('git not found at the end of the turn: pass with a message', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const st = stop(s, repo, CLAIM, {}, noGit);
+  assert.ok(passed(st));
+  assert.match(st.stderr, /proof-gate/, 'stderr: ' + JSON.stringify(st.stderr));
+});
+
+test('git not found during a green test run: not silent', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const b = bash(s, repo, 'pnpm test', GREEN, {}, noGit);
+  assert.strictEqual(b.status, 0);
+  assert.match(b.stderr, /proof-gate: .*git/i, 'stderr: ' + JSON.stringify(b.stderr));
+  assert.ok(blocked(stop(s, repo, CLAIM)));
+});
+
+test('not a git repository stays silent (edit and test run)', () => {
+  const plain = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'plain-')));
+  const s = sid(), repo = mkRepo();
+  const f = path.join(plain, 'a.py');
+  fs.writeFileSync(f, 'x = 1\n');
+  const e = run({ hook_event_name: 'PostToolUse', session_id: s, cwd: plain, tool_name: 'Edit', tool_input: { file_path: f } });
+  assert.deepStrictEqual([e.status, e.stdout, e.stderr], [0, '', '']);
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const b = bash(s, plain, 'pnpm test', GREEN);
+  assert.deepStrictEqual([b.status, b.stdout, b.stderr], [0, '', '']);
+  assert.ok(blocked(stop(s, repo, CLAIM)), 'the real repo edit is still unproven');
+  const st = stop(sid(), plain, CLAIM);
+  assert.deepStrictEqual([st.status, st.stdout, st.stderr], [0, '', '']);
+});
+
 // Directory listing: the icon is read from .claude-plugin/icon.png on first submission.
 test('icon: square PNG, 512-2048 px, under 2 MB', () => {
   const f = path.join(__dirname, '..', '.claude-plugin', 'icon.png');
@@ -366,7 +511,7 @@ test('icon: square PNG, 512-2048 px, under 2 MB', () => {
   assert.ok(w >= 512 && w <= 2048, 'icon side out of 512-2048: ' + w);
 });
 
-test('version: plugin.json is 1.0.3', () => {
+test('version: plugin.json is 1.0.4', () => {
   const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.strictEqual(p.version, '1.0.3');
+  assert.strictEqual(p.version, '1.0.4');
 });

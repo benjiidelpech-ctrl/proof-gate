@@ -70,7 +70,7 @@ Everything below is what `scripts/proof-gate.cjs` does. It is the only file the 
 
 **Stores**
 - One small JSON file per Claude Code session, in the first available of: `PROOF_GATE_STATE_DIR`, then `CLAUDE_PLUGIN_DATA`, then `~/.claude/state/proof-gate`.
-- Content: session id; for each git repo touched, its absolute path, the number of code edits, the relative path and time of the last edited file, and up to the last 20 test runs (the command truncated to 300 characters, exit code, a SHA-1 fingerprint of the code tree, time).
+- Content: session id; for each git repo touched, its absolute path, the number of code edits, the relative path and time of the last edited file, and up to the last 20 test runs (the command truncated to 300 characters, exit code, a SHA-1 fingerprint of the code tree, time). If git fails, it also keeps the absolute path and time of an edit, or the command, directory and time of a passing test run, until they can be placed in a repo (at most 50 and 10 entries).
 - Not stored: file contents, Claude's messages, test output.
 - Files untouched for 14 days are deleted. Uninstalling the plugin leaves `~/.claude/state/proof-gate` in place if it was used; delete it by hand.
 
@@ -101,6 +101,7 @@ Details that matter:
 - **Claims are matched narrowly,** clause by clause, in English: "done", "fixed the bug", "all tests pass", "tests are green", "ready to merge", "completed", a check mark. Clauses with a hedge or negation are ignored ("what needs to be done", "once it is fixed", "tests did not pass", "should I run the tests?").
 - **It never blocks by accident.** Any internal error exits 0 with a message on stderr. A Stop already caused by the hook is not blocked again. The hook never runs your tests and stays well under 3 seconds.
 - **State** is one small JSON file per session, pruned after 14 days (details in the section above).
+- **When git is too slow or missing** (it must answer within the 2.8 s budget), the hook still exits 0 and always says so on stderr. An edit it cannot place in a repo is kept and placed at the end of the turn; if git still does not answer then, the claim passes unchecked with a message. A passing test run it cannot tie to the code is kept as a note, never counts as proof, and a later block says to run the tests again.
 
 ## Limits
 

@@ -12,5 +12,5 @@ awk '
   /^# hook invocations/ { print }
   END { printf "TOTAL pass=%d fail=%d\n", pass, fail }
 ' "$tmp"
-if [ "$rc" -ne 0 ]; then grep -E '^\s+(error|expected|actual|message):' "$tmp" | head -30; fi
+if [ "$rc" -ne 0 ]; then grep -E '^\s+(error|expected|actual|message|hook-output):' "$tmp" | head -30; fi
 exit "$rc"
