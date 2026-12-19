@@ -1,0 +1,163 @@
+[
+ {
+  "real": true,
+  "genre": "temoin",
+  "cmd": "pytest -q",
+  "rc": 0,
+  "out": "..                                                                       [100%]\n2 passed in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "temoin",
+  "cmd": "pytest",
+  "rc": 0,
+  "out": "============================= test session starts ==============================\ncollected 2 items\ntest_a.py ..                                                             [100%]\n============================== 2 passed in 0.00s ==============================="
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "pytest --collectonly",
+  "rc": 0,
+  "out": "============================= test session starts ==============================\ncollected 2 items\n<Dir py>\n  <Module test_a.py>\n    <Function test_un>\n    <Function test_deux>\n========================== 2 tests collected in 0.00s =========================="
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "pytest --collect-only -q",
+  "rc": 0,
+  "out": "test_a.py::test_un\ntest_a.py::test_deux\n2 tests collected in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "pytest -k zzz",
+  "rc": 5,
+  "out": "============================= test session starts ==============================\ncollected 2 items / 2 deselected / 0 selected\n============================ 2 deselected in 0.00s ============================="
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "pytest --setup-only",
+  "rc": 0,
+  "out": "============================= test session starts ==============================\ncollected 2 items\ntest_a.py \n        test_a.py::test_un\n        test_a.py::test_deux\n============================ no tests ran in 0.00s ============================="
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "pytest",
+  "rc": 0,
+  "out": "============================= test session starts ==============================\ncollected 1 item\ntest_s.py s                                                              [100%]\n============================== 1 skipped in 0.01s =============================="
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "pytest -q",
+  "rc": 0,
+  "out": "s                                                                        [100%]\n1 skipped in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "python3 -m unittest",
+  "rc": 0,
+  "out": "s\n----------------------------------------------------------------------\nRan 1 test in 0.000s\nOK (skipped=1)"
+ },
+ {
+  "real": true,
+  "genre": "temoin",
+  "cmd": "go test .",
+  "rc": 0,
+  "out": "ok  \texemple.test/a\t0.005s"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "go test -run XXX ./...",
+  "rc": 0,
+  "out": "ok  \texemple.test/a\t0.005s [no tests to run]\nok  \texemple.test/a/s\t0.005s [no tests to run]"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "go test -run=^$ ./...",
+  "rc": 0,
+  "out": "ok  \texemple.test/a\t0.007s [no tests to run]\nok  \texemple.test/a/s\t0.007s [no tests to run]"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "go test -v -run XXX .",
+  "rc": 0,
+  "out": "testing: warning: no tests to run\nPASS\nok  \texemple.test/a\t0.006s [no tests to run]"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "go test -list . .",
+  "rc": 0,
+  "out": "TestUn\nok  \texemple.test/a\t0.006s"
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "go test ./s",
+  "rc": 0,
+  "out": "ok  \texemple.test/a/s\t0.009s"
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "go test -v ./s",
+  "rc": 0,
+  "out": "=== RUN   TestSaute\n    s_test.go:5: x\n--- SKIP: TestSaute (0.00s)\nPASS\nok  \texemple.test/a/s\t0.006s"
+ },
+ {
+  "real": true,
+  "genre": "temoin",
+  "cmd": "cargo test",
+  "rc": 0,
+  "out": "running 2 tests\ntest t::lent ... ignored\ntest t::un ... ok\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "cargo test zzz",
+  "rc": 0,
+  "out": "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "cargo test -- --list",
+  "rc": 0,
+  "out": "t::lent: test\nt::un: test\n2 tests, 0 benchmarks\n0 tests, 0 benchmarks"
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "cargo test lent",
+  "rc": 0,
+  "out": "running 1 test\ntest t::lent ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+ },
+ {
+  "real": true,
+  "genre": "temoin",
+  "cmd": "node --test",
+  "rc": 0,
+  "out": "TAP version 13\n# Subtest: un\nok 1 - un\n  ---\n  duration_ms: 0.32275\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 46.220375"
+ },
+ {
+  "real": true,
+  "genre": "vide",
+  "cmd": "node --test --test-name-pattern=zzz",
+  "rc": 0,
+  "out": "TAP version 13\n1..0\n# Subtest: a.test.js\nok 1 - a.test.js\n  ---\n  duration_ms: 75.689667\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 93.732833"
+ },
+ {
+  "real": true,
+  "genre": "saute",
+  "cmd": "node --test",
+  "rc": 0,
+  "out": "TAP version 13\n# Subtest: un\nok 1 - un # SKIP\n  ---\n  duration_ms: 0.3235\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 44.132459"
+ }
+]

@@ -34,7 +34,7 @@ const rx = (src) => new RegExp(B + '(?:' + src + ')' + E, 'iu');
 const CLAIM_PATTERNS = [
   rx("(?:i|we)(?:'ve|\\s+have|\\s+just)?\\s+(?:fixed|resolved|completed|finished|implemented)"),
   rx("(?:it|that|this|everything|all)(?:'s|\\s+is|\\s+are)?\\s+(?:now\\s+)?(?:done|fixed|resolved|complete|completed|finished)"),
-  rx("(?:i'm|i\\s+am|we're|we\\s+are)\\s+(?:now\\s+)?(?:done|finished)"),
+  rx("(?:i'm|i\\s+am|we're|we\\s+are)\\s+(?:now\\s+)?(?:done|finished)(?!\\s+(?:reading|looking|checking|reviewing|exploring|investigating|browsing|searching|analy[sz]ing|inspecting|examining|studying))"),
   rx("(?:all\\s+)?(?:the\\s+)?(?:tests?|specs?|checks?|suite|build)\\s+(?:are\\s+|is\\s+|now\\s+|all\\s+)*(?:pass(?:es|ed|ing)?|green)"),
   rx('(?:all\\s+)?green'),
   rx('everything\\s+(?:is\\s+)?(?:passing|passes|green|works|working)'),
@@ -52,7 +52,11 @@ const CLAIM_PATTERNS = [
   /^\s*(?:fixed|completed|implemented|resolved|finished)\s+(?:the|a|an|all|both|it|this|that|these|those|your|my)(?![\p{L}\d])/iu,
 ];
 const CHECK_MARK_RE = /[\u2705\u2714\u2713\u2611]/u;
-const HEDGE_RE = rx("if|once|when|until|unless|whether|should|would|could|can|might|may|will|won't|need|needs|needed|to\\s+be|not|never|no\\s+longer|still|yet|fail|fails|failed|failing|before|after|todo|remaining|want|wants|wanted|hope|hopes|hoped|\\w+n't|what|which|how|make\\s+sure|ensure|verify|check\\s+(?:that|whether|if|it|this)|try|please|let's|let\\s+me|expect|expects|expected\\s+to|assuming|provided");
+// Two kinds of hedge. GLOBAL ones make the whole sentence hypothetical ("if", "once", "should", "make sure", "criteria"...).
+// LOCAL ones deny or limit what stands next to them ("I was unable to reproduce it, but now it is fixed" still claims):
+// they only cancel the comma-separated part they are in; after an inability ("unable", "cannot", "could not"), a "but" or "however" starts a new, independent sentence.
+const HEDGE_RE = rx("if|once|when|until|unless|whether|should|would|could|can|might|may|will|need|needs|needed|to\\s+be|before|after|todo|want|wants|wanted|hope|hopes|hoped|what|which|how|make\\s+sure|ensure|verify|check\\s+(?:that|whether|if|it|this)|try|please|let's|let\\s+me|expect|expects|expected\\s+to|assuming|provided|criteria|criterion|definition\\s+of");
+const LOCAL_HEDGE_RE = rx("not|never|cannot|unable|no\\s+longer|still|yet|fail|fails|failed|failing|remaining|won't|\\w+n't");
 const ONLY_RE = rx('only\\s+(?:if|when|after|once|with|in|on|for)');
 const QUESTION_START_RE = /^(?:is|are|was|were|do|does|did|has|have|had|can|could|would|should|will|shall|may|might|what|how|why|when|where|who|which)(?![\p{L}\d])/iu;
 // Tails that qualify the work, not the claim: "Fixed the bug after reading the logs", "tests pass when run with X".
@@ -83,35 +87,146 @@ function announces(txt) {
   if (CHECK_MARK_RE.test(t)) return true;
   return clauses(t).some(({ c, q }) => {
     if (q || QUESTION_START_RE.test(c) || ONLY_RE.test(c)) return false;
-    const core = c.replace(TAIL_RE, '');
-    return CLAIM_PATTERNS.some((r) => r.test(core)) && !HEDGE_RE.test(core);
+    return c.split(/(?<=\b(?:unable|cannot|can't|couldn't|could\s+not)\b[^,]*?),?\s+(?:but|however)\s+/i).some((sub) => {
+      const core = sub.replace(TAIL_RE, '');
+      if (HEDGE_RE.test(core)) return false;
+      return core.split(/,\s*/).some((seg) => CLAIM_PATTERNS.some((r) => r.test(seg)) && !LOCAL_HEDGE_RE.test(seg));
+    });
   });
 }
 const BLOCKED_RE = /BLOCKED(?![A-Za-z])[\s:\-\u2014\u2013(]*[^\s:\-\u2014\u2013()][^\n]{4,}/; // BLOCKED + a cause of 5+ chars
-// "Zero tests ran" is read from the runner's own summary line, never from any text of the output (a test title such as
-// "handles 0 tests" is not a summary). One non-zero summary anywhere (several Maven modules, cargo doc-tests) is enough.
-const ZERO_SUMMARY = [
-  /^Ran 0 tests?\b/i, /^0 tests?\b/i, /^no tests? ran\b/i, /^(?:Task\s+)?\S+\s+NO-SOURCE\b/, /^(?:collecting \.\.\. )?collected 0 items?\b/i,
-  /^no tests? found\b/i, /^no tests? (?:were )?(?:executed|found|to run)\b/i, /^running 0 tests?\b/i, /^Tests run: 0,/i, /^Total tests: 0\b/i,
-  /^No test is available/i, /^0 examples?\b/i, /^Found 0 tests?\b/i, /^Tests:\s+0 total\b/i,
+// THE RULE OF PROOF. A run is a proof only if its output COUNTS tests that were EXECUTED, at least one of them passed.
+// A line that merely announces tests ("collected 12 items", "running 1 test", "# tests 1", "2 tests collected") counts
+// nothing, whether it appears alone or next to an execution summary. So, per output:
+//   - one line that counts at least one executed (passed) test            -> a proof, whatever the tool;
+//   - else a line that says no test ran (a count of zero, an announcement, "No tests found") -> "no test executed": not a proof;
+//   - else nothing we know (home-made script, quiet runner)               -> unchanged: the exit code decides.
+// A table line has a KIND, its third item. null = SIGNATURE: a form only one tool prints, it can say zero in any output, even
+// under `npm test` or `make test`. A key of TOOL = BANAL: a form a home-made script can print too ("2 skipped", "Total tests: 5",
+// "running 3 tests"); it can say zero only if the command run names that tool, else it is ignored. No kind = banal, no tool.
+// A skipped, ignored, pending, filtered or xfailed test is not passed. Several modules or crates: one with passed tests is enough.
+const N = (m, i = 1) => (m && m[i] !== undefined ? parseInt(m[i], 10) : 0);
+const cnt = (d, word) => N(new RegExp('(\\d+)\\s+' + word + '\\b', 'i').exec(d));
+const IGN = -Infinity; // the line is IGNORED: neither counted nor "known"
+const TOOL = {
+  pytest: /\b(?:pytest|py\.test|tox|nox)\b/, cargo: /\bcargo\b/, playwright: /\bplaywright\b/, ava: /\bava\b/,
+  dotnet: /\b(?:dotnet|vstest)\b/, bun: /\bbun\b/, busted: /\bbusted\b/,
+};
+const RUNNER_LINES = [
+  // pytest: "2 passed, 1 skipped in 0.4s", "no tests ran in 0.00s", "2 deselected in 0.01s"; "collected 12 items", "2 tests collected in 0.00s" announce.
+  [/^(?:no tests ran\b.*|\d+ [a-z][^]*?)\s+in\s+\d+(?:\.\d+)?s\b(?:\s+\(\d+:\d+:\d+\))?$/i, (d) => (/\bcollected\b/i.test(d) ? 0 : cnt(d, 'passed')), null],
+  [/^(?:collecting \.\.\. )?collected\b/i, () => 0, 'pytest'],
+  // go: "ok  pkg  0.005s", "ok  pkg  (cached)", with "[no tests to run]" when -run matched nothing; "?  pkg  [no test files]". Handled below.
+  // cargo / libtest: "test result: ok. 1 passed; 0 failed; ..." counts; "running 2 tests" and "2 tests, 0 benchmarks" (--list) announce.
+  [/^test result:/i, (d) => cnt(d, 'passed'), null],
+  [/^running \d+ tests?\b/i, () => 0, 'cargo'],
+  [/^\d+ tests?, \d+ benchmarks?\b/i, () => 0, 'cargo'],
+  // jest: "Tests:  1 skipped, 2 passed, 3 total"; vitest: "Tests  1 passed | 1 skipped (2)"
+  [/^Tests:\s.*\btotal\b/i, (d) => cnt(d, 'passed'), null],
+  // suites, files, snapshots, assertions, checks, cases are not tests: such a line is IGNORED. A home-made script prints "Suite auth: ok".
+  [/^(?:Test Suites?|Test Files?|Suites?|Snapshots?|Assertions?|Checks?|Test Cases?)\b/i, () => IGN, null],
+  [/^Tests\s+\d.*\(\d+\)\s*$/, (d) => cnt(d, 'passed'), null],
+  // ONE rule for "no test ran" in words: [there are] no [matching] test(s)/spec(s)/test file(s)/test case(s) + an absence verb. "No tests failed" is not one.
+  [/^(?:(?:warn(?:ing)?|error):\s*)*(?:there (?:is|are|were) )?no (?:matching )?(?:tests?|specs?|test (?:files?|cases?))\s+(?:(?:is|are|was|were)\s+)?(?:found|match(?:es|ed)?|to run|ran|run|executed|collected|selected|available|discovered)\b/i, () => 0, null],
+  // make with nothing to do for the test target (top level only: not "make[1]:"), pnpm with no project selected
+  [/^make: (?:Nothing to be done for [`'\u2018"]test['\u2019"]|[`'\u2018"]test['\u2019"] is up to date)\.?$/, () => 0, null],
+  [/^No projects matched the filters\b/, () => 0, null],
+  // mocha: "3 passing"; playwright: "3 passed (2s)", "2 skipped"; deno: "ok | 3 passed | 0 failed"
+  [/^\d+ passing\b/, (d) => cnt(d, 'passing'), null],
+  [/^\d+ passed \(/i, (d) => cnt(d, 'passed'), null],
+  [/^(?:ok|FAILED) \| \d+ passed\b/i, (d) => cnt(d, 'passed'), null],
+  [/^\d+ skipped$/i, () => 0, 'playwright'],
+  // rspec: "3 examples, 0 failures, 1 pending"; mix: "3 tests, 0 failures, 1 skipped"
+  [/^\d+ examples?, \d+ failures?\b/i, (d) => cnt(d, 'examples?') - cnt(d, 'failures?') - cnt(d, 'pending'), null],
+  [/^\d+ tests?, \d+ failures?\b/i, (d) => cnt(d, 'tests?') - cnt(d, 'failures?') - cnt(d, 'skipped') - cnt(d, 'excluded') - cnt(d, 'invalid'), null],
+  // maven / surefire: "Tests run: 5, Failures: 0, Errors: 0, Skipped: 1"
+  [/^Tests run:\s*\d+/i, (d) => N(/Tests run:\s*(\d+)/i.exec(d)) - N(/Failures:\s*(\d+)/i.exec(d)) - N(/Errors:\s*(\d+)/i.exec(d)) - N(/Skipped:\s*(\d+)/i.exec(d)), null],
+  // gradle: "Task :test NO-SOURCE" ran nothing; "Task :test" that ran prints nothing more: counted as executed.
+  [/^(?:Task\s+)?\S+\s+NO-SOURCE\b/, () => 0, null], [/^Task\s+\S*test\S*$/i, () => 1, null],
+  // dotnet: "Passed!  - Failed: 0, Passed: 5, ..."; "Total tests: 5" announces; "Test summary: total: 5, failed: 0, succeeded: 5, skipped: 0, duration: 1s"
+  // and the same fields one per line ("succeeded: 5"): https://github.com/dotnet/sdk (src/Cli/dotnet/Commands/Test/MTP/Terminal/TerminalTestReporter.cs).
+  [/^(?:Passed|Failed|Skipped)!?\s+-\s+Failed:/i, (d) => N(/Passed:\s*(\d+)/i.exec(d)), null],
+  [/^Test summary:.*\bsucceeded:\s*\d+/i, (d) => N(/succeeded:\s*(\d+)/i.exec(d)), null],
+  [/^(?:Passed|succeeded):\s*\d+/i, (d) => N(/(?:Passed|succeeded):\s*(\d+)/i.exec(d)), 'dotnet'],
+  [/^Total tests:\s*\d+/i, () => 0, 'dotnet'],
+  // phpunit: "OK (5 tests, 9 assertions)", "Tests: 2, Assertions: 0, Skipped: 2."
+  [/^OK \(\d+ tests?\b/, (d) => cnt(d, 'tests?'), null],
+  [/^Tests:\s*\d+,\s*Assertions:/, (d) => N(/Tests:\s*(\d+)/.exec(d)) - cnt(d.replace(/(\w+): (\d+)/g, '$2 $1'), '(?:Skipped|Incomplete|Failures|Errors|Risky)'), null],
+  // ctest: "100% tests passed, 0 tests failed out of 5"; swift: "Executed 3 tests, with 0 failures"
+  [/^\d+% tests passed\b/i, (d) => N(/out of (\d+)/i.exec(d)) - N(/(\d+) tests? failed/i.exec(d)), null],
+  [/^Executed \d+ tests?\b/i, (d) => cnt(d, 'tests?') - N(/with (\d+) failures?/i.exec(d)), null],
+  // swift-testing (printed after the XCTest "Executed 0 tests" line): "Test run with 4 tests [in 2 suites] passed after 0.001 seconds."
+  [/^Test run with (\d+) tests?\b/i, (d) => N(/^Test run with (\d+)/i.exec(d)), null],
+  // minitest ("3 runs, 5 assertions, 0 failures, 0 errors, 1 skips") and test-unit ("3 tests, 5 assertions, ..., 1 omissions")
+  [/^\d+ (?:runs?|tests?), \d+ assertions?\b/i, (d) => cnt(d, '(?:runs?|tests?)') - cnt(d, 'failures?') - cnt(d, 'errors?') - cnt(d, 'skips?') - cnt(d, 'pendings?') - cnt(d, 'omissions?'), null],
+  // bun: " 3 pass", " 1 skip"; ava: "3 tests passed", "2 tests skipped"; jasmine: "12 specs, 0 failures, 1 pending spec"
+  [/^\d+ pass$/i, (d) => cnt(d, 'pass'), 'bun'],
+  [/^\d+ (?:skip|fail|todo)$/i, () => IGN, null], // bun: only its "N pass" line decides
+  [/^\d+ tests? passed\b/i, (d) => cnt(d, 'tests?'), 'ava'],
+  [/^\d+ tests? (?:skipped|todo|failed|known failures?)\b/i, () => 0, 'ava'],
+  [/^\d+ specs?, \d+ failures?\b/i, (d) => cnt(d, 'specs?') - cnt(d, 'failures?') - cnt(d, 'pending specs?'), null],
+  // nextest: "Starting 5 tests across 2 binaries" announces; "Summary [ 0.010s] 5 tests run: 5 passed, 1 skipped" counts
+  [/^Starting \d+ tests? across \d+ binar(?:y|ies)\b/i, () => 0, null],
+  [/^Summary \[[^\]]*\]\s+\d+ tests? run\b/i, (d) => cnt(d, 'passed'), null],
+  // gotestsum: "DONE 5 tests, 2 skipped, 1 failure in 0.5s"; pytest-sugar: "Results (0.05s):" then "       2 passed"
+  [/^DONE \d+ tests?\b/, (d) => cnt(d, 'tests?') - cnt(d, 'skipped') - cnt(d, 'failures?') - cnt(d, 'errors?'), null],
+  [/^Results \(\d+(?:\.\d+)?s\):/i, (d) => cnt(d, 'passed'), null],
+  [/^\d+ passed$/i, (d) => cnt(d, 'passed'), 'pytest'],
+  // karma: "Executed 12 of 12 SUCCESS"; dart / flutter: "00:02 +3 ~1: All tests passed!"; eunit; busted; prove (perl); sbt; scalatest; cypress "| Passing: 3 |"
+  [/\bExecuted \d+ of \d+/i, (d) => N(/Executed (\d+) of/i.exec(d)) - N(/(\d+) FAILED/.exec(d)), null],
+  [/^\d\d:\d\d \+\d+.*: All tests passed/i, (d) => N(/\+(\d+)/.exec(d)), null],
+  [/^All (\d+) tests? passed\b/i, (d) => N(/^All (\d+)/i.exec(d)), null], [/^Test passed\.?$/i, () => 1, null],
+  [/^\d+ successes?\b/i, (d) => cnt(d, 'successes?'), 'busted'],
+  [/^Files=\d+, Tests=\d+/, (d) => N(/Tests=(\d+)/.exec(d)), null], [/^Passed: Total \d+, Failed \d+, Errors \d+, Passed \d+/i, (d) => N(/, Passed (\d+)/i.exec(d)), null],
+  [/^Tests: succeeded \d+/i, (d) => N(/succeeded (\d+)/i.exec(d)), null],
+  [/\bPassing:\s*\d+/, (d) => N(/Passing:\s*(\d+)/.exec(d)), null],
+  // Django's announcement, exact form; "Found 5 tests" from a script is not one
+  [/^Found (?:\d+ test\(s\)\.?|0 tests?\b.*)$/, () => 0, null],
 ];
-const ZERO_SUMMARY_RAW = [/^(?:#|\u2139)\s+tests\s+0\b/, /^\?\s+.*\[no test files\]\s*$/];
-const NONZERO_SUMMARY = [
-  /^Ran [1-9]\d* tests?\b/i, /^Tests run: [1-9]/i, /^Total tests: [1-9]/i, /^[1-9]\d* examples?,/i, /^running [1-9]\d* tests?\b/i,
-  /^(?:collecting \.\.\. )?collected [1-9]/i, /^(?:\d+ [a-z]+,? (?:and )?)*[1-9]\d* passed\b/i, /^Tests:.*\b[1-9]\d* (?:passed|total)\b/i,
-  /^test result: .*\b[1-9]\d* passed/i, /^[1-9]\d* passing\b/, /^Found [1-9]\d* tests?\b/i, /^Task\s+\S*test\S*$/i,
+const RAW_RUNNER_LINES = [
+  // node --test (TAP "# pass 1", spec "\u2139 pass 1"); "# tests 1" announces.
+  [/^(?:#|\u2139)\s+tests\s+\d+/, () => 0, null],
+  [/^(?:#|\u2139)\s+pass\s+(\d+)/, (raw) => N(/pass\s+(\d+)/.exec(raw)), null],
+  [/^\?\s+.*\[no test files\]\s*$/, () => 0, null],
+  // swift-testing: "\u2714 Test run with 4 tests passed" (the mark is part of the line; a mark before a test NAME must stay a name)
+  [/^[\u2714\u2718\u2713]?\s*Test run with \d+ tests?\b/i, (raw) => N(/Test run with (\d+)/i.exec(raw)), null],
 ];
-const NONZERO_SUMMARY_RAW = [/^(?:#|\u2139)\s+tests\s+[1-9]/, /^ok\s+\S+/];
-function isZeroTestRun(text) {
-  let zero = false;
-  for (const line of String(text || '').split('\n')) {
-    const raw = line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').trim();
-    if (!raw) continue;
-    const d = raw.replace(/^[\s=\-*#>|]*(?:\[(?:INFO|WARN(?:ING)?)\]\s*)?/, '').replace(/[\s=\-*]+$/, '');
-    if (NONZERO_SUMMARY.some((r) => r.test(d)) || NONZERO_SUMMARY_RAW.some((r) => r.test(raw))) return false;
-    if (ZERO_SUMMARY.some((r) => r.test(d)) || ZERO_SUMMARY_RAW.some((r) => r.test(raw))) zero = true;
+function isZeroTestRun(text, cmd) {
+  const lines = String(text || '').split('\n').map((l) => l.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').trim()).filter(Boolean);
+  const verbose = lines.some((l) => /^(?:=== (?:RUN|PAUSE|CONT)\s|\s*--- (?:PASS|FAIL|SKIP):)/.test(l));
+  const goPassLine = lines.some((l) => /^--- PASS:|^\s*--- PASS:/.test(l));
+  const named = (k) => k === null || (TOOL[k] !== undefined && (cmd === undefined || TOOL[k].test(String(cmd)))); // cmd undefined: tool unknown, old reading
+  let known = false, ran = 0, unitRan = null, unitDone = false;
+  for (const raw of lines) {
+    const d = raw.replace(/^[\s=\-*#>|]*(?:\[(?:info|warn(?:ing)?|success)\]\s*)?/i, '').replace(/^[\w@\/.\-]+:[\w:\-]+:\s+/, '').replace(/[\s=\-*]+$/, '');
+    let m;
+    // go test: a package line counts unless the -run filter matched nothing; with -v it needs a "--- PASS" line.
+    if ((m = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/.exec(raw))) {
+      known = true;
+      if (!/\[no tests to run\]/.test(m[1]) && (!verbose || goPassLine)) ran += 1;
+      continue;
+    }
+    // unittest / Django: "Ran 2 tests in 0.1s", then "OK (skipped=1)": executed = run - skipped.
+    if ((m = /^Ran (\d+) tests? in\b/.exec(d))) { known = true; unitRan = parseInt(m[1], 10); continue; }
+    if (unitRan !== null && (m = /^OK(?: \((.*)\))?$/.exec(d))) { unitDone = true; ran += unitRan - N(/skipped=(\d+)/.exec(m[1] || '')); continue; }
+    // go test -json: one event per line; a test that passed counts, an `ok ... [no tests to run]` line hides in an "output" event.
+    if (raw.startsWith('{"')) {
+      let ev = null;
+      try { ev = JSON.parse(raw); } catch (e) { ev = null; }
+      if (ev && typeof ev.Action === 'string' && (ev.Package || ev.Test)) { known = true; if (ev.Test && ev.Action === 'pass') ran += 1; continue; }
+    }
+    let hit = null;
+    for (const [tab, s] of [[RAW_RUNNER_LINES, raw], [RUNNER_LINES, d]]) {
+      for (const [re, f, kind] of tab) if (hit === null && re.test(s)) { hit = f(s); if (hit === 0 && !named(kind)) hit = IGN; }
+    }
+    // A success count in a format the table does not know ("7 passed", "3 tests passing") is read as passed tests: when the line
+    // cannot be decided we prefer the reading that does not block an honest run. An unknown format never says zero.
+    if (hit === null && raw.length < 300 && (m = /\b(\d+)\s+(?:tests?\s+|specs?\s+|examples?\s+|scenarios?\s+)?(?:passed|passing|succeeded)\b/i.exec(d))) hit = N(m) || IGN;
+    if (hit === IGN) continue;
+    if (hit !== null) { known = true; ran += Math.max(0, hit); }
   }
-  return zero;
+  if (unitRan !== null && !unitDone) ran += unitRan; // output cut after the count (tail): still the old reading
+  return known && ran === 0;
 }
 
 // Names, paths and commands come from the file system and from the model: control bytes (escape sequences, CR, LF) shown as `?`.
@@ -479,7 +594,7 @@ function handleBash(p) {
   if (cl.echoRc && !rcEchoZero(tr && tr.stdout)) return;
   const text = [tr && tr.stdout, tr && tr.stderr, typeof tr === 'string' ? tr : ''].join('\n');
   let rc = rr.rc;
-  if (rc === 0 && isZeroTestRun(text)) rc = 'ZERO_TEST';
+  if (rc === 0 && isZeroTestRun(text, cmd)) rc = 'ZERO_TEST';
   const cmdS = scrubCommand(cmd).slice(0, 300);
   const dir = cl.dir || p.cwd || '.';
   let root;
@@ -603,4 +718,4 @@ function main() {
   } catch (e) { warn(`internal error ignored (${e && e.message})`); }
 }
 if (require.main === module) { main(); process.exit(0); }
-module.exports = { announces, classifyCommand, fingerprint, rcEchoZero, isZeroTestRun, scrubCommand };
+module.exports = { announces, classifyCommand, fingerprint, rcEchoZero, isZeroTestRun, scrubCommand, RUNNER_LINES, RAW_RUNNER_LINES, TOOL };

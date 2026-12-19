@@ -1,0 +1,148 @@
+[
+ {
+  "real": true,
+  "tool": "GNU Make 3.81",
+  "cmd": "make test",
+  "rc": 0,
+  "zero": true,
+  "out": "make: `test' is up to date."
+ },
+ {
+  "real": true,
+  "tool": "GNU Make 3.81",
+  "cmd": "make test",
+  "rc": 0,
+  "zero": true,
+  "out": "make: Nothing to be done for `test'."
+ },
+ {
+  "real": true,
+  "tool": "GNU Make 3.81",
+  "cmd": "make test",
+  "rc": 0,
+  "zero": false,
+  "out": "ran-tests"
+ },
+ {
+  "real": true,
+  "tool": "pnpm",
+  "cmd": "pnpm --filter nomatch test",
+  "rc": 0,
+  "zero": true,
+  "out": "No projects matched the filters in \"/x/pn\""
+ },
+ {
+  "real": true,
+  "tool": "pnpm",
+  "cmd": "pnpm -r test",
+  "rc": 0,
+  "zero": true,
+  "out": "No projects matched the filters in \"/x/pn\""
+ },
+ {
+  "real": true,
+  "tool": "pytest",
+  "cmd": "pytest -q -k nomatch",
+  "rc": 5,
+  "zero": true,
+  "out": "\n2 deselected in 0.00s"
+ },
+ {
+  "real": true,
+  "tool": "pytest",
+  "cmd": "pytest -q",
+  "rc": 0,
+  "zero": false,
+  "out": "..                                                                       [100%]\n2 passed in 0.00s"
+ },
+ {
+  "real": true,
+  "tool": "go",
+  "cmd": "go test ./... -run XXX",
+  "rc": 0,
+  "zero": true,
+  "out": "ok  \tx\t0.008s [no tests to run]"
+ },
+ {
+  "real": true,
+  "tool": "go",
+  "cmd": "go test ./...",
+  "rc": 0,
+  "zero": false,
+  "out": "ok  \tx\t0.008s"
+ },
+ {
+  "real": true,
+  "tool": "go",
+  "cmd": "go test ./...",
+  "rc": 0,
+  "zero": false,
+  "out": "ok  \tx\t(cached)"
+ },
+ {
+  "real": true,
+  "tool": "deno",
+  "cmd": "deno test --filter nomatch",
+  "rc": 0,
+  "zero": true,
+  "out": "\n\u001b[0m\u001b[32mok\u001b[0m | 0 passed | 0 failed | 1 filtered out \u001b[0m\u001b[38;5;245m(9ms)\u001b[0m"
+ },
+ {
+  "real": true,
+  "tool": "deno",
+  "cmd": "deno test",
+  "rc": 0,
+  "zero": false,
+  "out": "\u001b[0m\u001b[38;5;245mrunning 1 test from ./a_test.ts\u001b[0m\na ... \u001b[0m\u001b[32mok\u001b[0m \u001b[0m\u001b[38;5;245m(737µs)\u001b[0m\n\n\u001b[0m\u001b[32mok\u001b[0m | 1 passed | 0 failed \u001b[0m\u001b[38;5;245m(6ms)\u001b[0m"
+ },
+ {
+  "real": true,
+  "tool": "bun",
+  "cmd": "bun test -t nomatch",
+  "rc": 1,
+  "zero": false,
+  "out": "bun test v1.4.2 (744846f84)\n\nerror: regex \"nomatch\" matched 0 tests. Searched 1 file (skipping 1 test) [47.00ms]",
+  "note": "rc 1: bun itself fails a filter that matches nothing, the exit code decides"
+ },
+ {
+  "real": true,
+  "tool": "bun",
+  "cmd": "bun test",
+  "rc": 0,
+  "zero": false,
+  "out": "bun test v1.4.2 (744846f84)\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [7.00ms]"
+ },
+ {
+  "real": true,
+  "tool": "node",
+  "cmd": "node --test --test-name-pattern=nomatch",
+  "rc": 0,
+  "zero": false,
+  "out": "TAP version 13\n1..0\n# Subtest: a.test.js\nok 1 - a.test.js\n  ---\n  duration_ms: 50.598333\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 59.463583",
+  "note": "node 22 counts the file as one passing test: undecidable from the output, accepted (documented limit)"
+ },
+ {
+  "real": true,
+  "tool": "node",
+  "cmd": "node --test",
+  "rc": 0,
+  "zero": false,
+  "out": "TAP version 13\n# Subtest: a\nok 1 - a\n  ---\n  duration_ms: 0.451041\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 59.010416"
+ },
+ {
+  "real": true,
+  "tool": "cargo",
+  "cmd": "cargo test -- nomatch",
+  "rc": 0,
+  "zero": true,
+  "out": "   Compiling x v0.1.0 (/x/rs)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.36s\n     Running unittests src/lib.rs (target/debug/deps/x-b2c5f35147206259)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n   Doc-tests x\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+ },
+ {
+  "real": true,
+  "tool": "cargo",
+  "cmd": "cargo test",
+  "rc": 0,
+  "zero": false,
+  "out": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s\n     Running unittests src/lib.rs (target/debug/deps/x-b2c5f35147206259)\n\nrunning 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests x\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+ }
+]

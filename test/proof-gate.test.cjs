@@ -174,7 +174,7 @@ for (const o of ['Ran 0 tests in 0.000s\n\nOK', 'collected 0 items', 'no tests r
   test(`zero tests executed does not count: ${o.split('\n')[0]}`, () => {
     const s = sid(), repo = mkRepo();
     edit(s, repo, 'a.py', 'x = 2\n');
-    bash(s, repo, 'pytest', o);
+    bash(s, repo, o === 'running 0 tests' ? 'cargo test' : 'pytest', o); // 1.0.8: a cargo line says zero under cargo only
     assert.ok(blocked(stop(s, repo, CLAIM)));
   });
 }
@@ -584,11 +584,6 @@ test('icon: square PNG, 512-2048 px, under 2 MB', () => {
   assert.ok(w >= 512 && w <= 2048, 'icon side out of 512-2048: ' + w);
 });
 
-test('version: plugin.json is 1.0.6', () => {
-  const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.strictEqual(p.version, '1.0.6');
-});
-
 // =============================================================================================
 // 1.0.6: defects found by the independent check of 1.0.5 (D1..D11) and mutants it left alive.
 // =============================================================================================
@@ -924,4 +919,388 @@ test('README does not promise "never blocks by accident" nor "well under 3 secon
   assert.ok(!/well under 3 seconds/i.test(t));
   assert.match(t, /2\.8 s/);
   assert.match(t, /5 s/);
+});
+
+// =====================================================================================================
+// 1.0.7: the rule of proof. A line that ANNOUNCES tests ("collected 12 items", "running 1 test", "# tests 1") is not a
+// proof; only a line that COUNTS tests EXECUTED (at least one passed) is. Fixtures: real outputs of pytest, unittest, go,
+// cargo and node (test/runs-fixtures.json, `real: true`), and outputs written from the documented format for runners
+// that are not installed here (`real: false`).
+// =====================================================================================================
+const { isZeroTestRun: zeroRun } = require(SCRIPT);
+const REAL = JSON.parse(fs.readFileSync(path.join(__dirname, 'runs-fixtures.json'), 'utf8'));
+// What no output can tell (documented in the README): all skipped under `go test` without -v, a node name pattern that
+// matches nothing (node counts the file). The command alone settles `-list` and `--list`.
+const UNDECIDABLE = new Set(['go test ./s', 'node --test --test-name-pattern=zzz']);
+const noTestByCommand = (cmd) => !classifyCommand(cmd, '/x');
+test('1.0.7 real outputs: runs that executed tests are proofs; runs that executed none are not', () => {
+  const bad = [];
+  for (const o of REAL) {
+    if (UNDECIDABLE.has(o.cmd) || Number(o.rc) !== 0) continue;
+    const refused = zeroRun(o.out) || noTestByCommand(o.cmd);
+    if (o.genre === 'temoin' && zeroRun(o.out)) bad.push('witness refused: ' + o.cmd);
+    if (o.genre !== 'temoin' && !refused) bad.push('accepted: ' + o.cmd);
+  }
+  assert.deepStrictEqual(bad, []);
+});
+test('1.0.7 real outputs: the output alone settles every case but the documented undecidable ones', () => {
+  const bad = [];
+  for (const o of REAL) {
+    if (UNDECIDABLE.has(o.cmd) || Number(o.rc) !== 0 || o.genre === 'temoin') continue;
+    if (/(^|\s)-list(\s|$)/.test(o.cmd)) continue; // `go test -list`: prints names then `ok`; refused by the command
+    if (!zeroRun(o.out)) bad.push(o.cmd);
+  }
+  assert.deepStrictEqual(bad, []);
+});
+test('1.0.7 an announcement is not a proof, and does not cancel an execution summary either', () => {
+  assert.strictEqual(zeroRun('collected 12 items\n'), true);
+  assert.strictEqual(zeroRun('running 1 test\n'), true);
+  assert.strictEqual(zeroRun('# tests 1\n# suites 0\n'), true);
+  assert.strictEqual(zeroRun('collected 12 items\n\n12 passed in 0.4s\n'), false);
+  assert.strictEqual(zeroRun('running 1 test\ntest a ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n'), false);
+  assert.strictEqual(zeroRun('collected 2 items\n2 skipped in 0.01s\n'), true);
+  assert.strictEqual(zeroRun('running 2 tests\ntest result: ok. 0 passed; 0 failed; 2 ignored\n'), true);
+  assert.strictEqual(zeroRun('# tests 3\n# pass 0\n# skipped 3\n'), true);
+  assert.strictEqual(zeroRun('# tests 3\n# pass 2\n# skipped 1\n'), false);
+});
+test('1.0.7 no recognised line at all: unchanged, the run counts (home-made scripts, quiet runners)', () => {
+  for (const t of ['', 'all good\n', 'ok\n', '....\n', 'Done in 3.2s\n', 'PASS src/a.test.js\n']) assert.strictEqual(zeroRun(t), false, JSON.stringify(t));
+});
+test('1.0.7 go: one `ok` line without [no tests to run] is enough; all of them with it is zero; a verbose run needs a PASS line', () => {
+  assert.strictEqual(zeroRun('ok  \tp/a\t0.003s [no tests to run]\nok  \tp/b\t0.003s [no tests to run]\n'), true);
+  assert.strictEqual(zeroRun('ok  \tp/a\t0.003s [no tests to run]\nok  \tp/b\t0.010s\n'), false);
+  assert.strictEqual(zeroRun('ok  \tp/a\t(cached)\n'), false);
+  assert.strictEqual(zeroRun('?   \tp/a\t[no test files]\n'), true);
+  assert.strictEqual(zeroRun('=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tp/a\t0.003s\n'), true);
+  assert.strictEqual(zeroRun('=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tp/a\t0.003s\n'), false);
+});
+test('1.0.7 unittest: "OK (skipped=N)" with N = tests run is zero; fewer skipped than run is a proof', () => {
+  assert.strictEqual(zeroRun('s\n' + '-'.repeat(70) + '\nRan 1 test in 0.000s\n\nOK (skipped=1)\n'), true);
+  assert.strictEqual(zeroRun('.s\n' + '-'.repeat(70) + '\nRan 2 tests in 0.000s\n\nOK (skipped=1)\n'), false);
+  assert.strictEqual(zeroRun('Ran 0 tests in 0.000s\n\nOK\n'), true);
+  assert.strictEqual(zeroRun('Ran 4 tests in 0.1s\n\nOK\n'), false);
+  assert.strictEqual(zeroRun('Ran 4 tests in 0.1s\n'), false); // output cut after the count: still the old reading
+});
+// Outputs written from the documented format (runners not installed on the machine that wrote the tests).
+const WRITTEN = [
+  ['jest', 'passed', 'PASS src/a.test.js\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        1.2 s\n', false],
+  ['jest', 'all skipped', 'PASS src/a.test.js\nTest Suites: 1 passed, 1 total\nTests:       2 skipped, 2 total\nTime:        1.2 s\n', true],
+  ['jest', 'mixed', 'Tests:       1 skipped, 2 passed, 3 total\n', false],
+  ['jest', 'none', 'No tests found, exiting with code 1\nTests:       0 total\n', true],
+  ['vitest', 'passed', ' Test Files  1 passed (1)\n      Tests  4 passed (4)\n   Duration  1.1s\n', false],
+  ['vitest', 'all skipped', ' Test Files  1 skipped (1)\n      Tests  2 skipped (2)\n', true],
+  ['vitest', 'mixed', '      Tests  1 passed | 1 skipped (2)\n', false],
+  ['mocha', 'passed', '  a\n    \u2713 works\n\n  1 passing (5ms)\n', false],
+  ['mocha', 'all pending', '  a\n    - todo\n\n  0 passing (2ms)\n  1 pending\n', true],
+  ['rspec', 'passed', 'Finished in 0.01 seconds (files took 0.1 seconds to load)\n3 examples, 0 failures\n', false],
+  ['rspec', 'all pending', 'Finished in 0.01 seconds\n3 examples, 0 failures, 3 pending\n', true],
+  ['rspec', 'none', 'Finished in 0.0004 seconds\n0 examples, 0 failures\n', true],
+  ['maven', 'passed', '[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n', false],
+  ['maven', 'all skipped', '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 2\n[INFO] BUILD SUCCESS\n', true],
+  ['maven', 'none', '[INFO] No tests to run.\n[INFO] BUILD SUCCESS\n', true],
+  ['maven', 'two modules, one with tests', '[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 1\n', false],
+  ['gradle', 'no source', '> Task :test NO-SOURCE\nBUILD SUCCESSFUL in 1s\n', true],
+  ['gradle', 'ran', '> Task :test\nBUILD SUCCESSFUL in 4s\n', false],
+  ['dotnet', 'passed', 'Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5, Duration: 12 ms\n', false],
+  ['dotnet', 'all skipped', 'Passed!  - Failed:     0, Passed:     0, Skipped:     2, Total:     2, Duration: 3 ms\n', true],
+  ['dotnet', 'none', 'No test is available in a.dll. Make sure that test discoverers & executors are registered.\n', true],
+  ['phpunit', 'passed', 'OK (5 tests, 9 assertions)\n', false],
+  ['phpunit', 'all skipped', 'OK, but some tests were skipped!\nTests: 2, Assertions: 0, Skipped: 2.\n', true],
+  ['phpunit', 'none', 'No tests executed!\n', true],
+  ['deno', 'passed', 'ok | 3 passed | 0 failed (12ms)\n', false],
+  ['deno', 'ignored', 'ok | 0 passed | 2 ignored (1ms)\n', true],
+  ['ctest', 'passed', '100% tests passed, 0 tests failed out of 5\n', false],
+  ['ctest', 'none', 'No tests were found!!!\n', true],
+  ['swift', 'passed', 'Executed 3 tests, with 0 failures (0 unexpected) in 0.01 (0.02) seconds\n', false],
+  ['swift', 'none', 'Executed 0 tests, with 0 failures (0 unexpected) in 0.00 (0.00) seconds\n', true],
+  ['mix', 'passed', '3 tests, 0 failures\n', false],
+  ['mix', 'all skipped', '2 tests, 0 failures, 2 skipped\n', true],
+  ['playwright', 'passed', 'Running 3 tests using 1 worker\n  3 passed (2s)\n', false],
+  ['playwright', 'all skipped', 'Running 2 tests using 1 worker\n  2 skipped\n', true],
+  ['playwright', 'none', 'Error: No tests found\n', true],
+  ['pytest -q', 'tail only', '12 passed, 1 warning in 0.5s\n', false],
+  ['pytest', 'xfail only', '1 xfailed in 0.01s\n', true],
+];
+test('1.0.7 written fixtures (runners not installed here): passed is accepted; skipped, ignored or none is refused', () => {
+  const bad = WRITTEN.filter(([, , out, zero]) => zeroRun(out) !== zero).map(([r, w]) => `${r}: ${w}`);
+  assert.deepStrictEqual(bad, []);
+});
+// 1.0.7 (second pass): the only way to block honest work is a known zero line next to a success line the table does not know.
+// Written from the documented formats (runners not installed here), unless noted. [runner, case, output, zero?]
+const SW = '\u2714 Test run with 4 tests passed after 0.001 seconds.';
+const GOJ = (a) => a.map((o) => JSON.stringify(o)).join('\n');
+const SECOND = [
+  ['swift', 'XCTest empty then Swift Testing passed', "Test Suite 'All tests' passed\n\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n\u25c7 Test run started.\n" + SW + '\n', false],
+  ['swift', 'Swift Testing with suites', "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds\n\u2714 Test run with 4 tests in 2 suites passed after 0.002 seconds.\n", false],
+  ['swift', 'Swift Testing zero tests', "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds\n\u2714 Test run with 0 tests passed after 0.001 seconds.\n", true],
+  ['swift', 'Swift Testing zero tests in 0 suites', '\u2714 Test run with 0 tests in 0 suites passed after 0.001 seconds.\n', true],
+  ['dotnet', 'Skipped! line', 'Skipped! - Failed:     0, Passed:     0, Skipped:     2, Total:     2, Duration: 3 ms - a.dll (net8.0)\n', true],
+  ['dotnet', 'Failed! line with passes (rc decides)', 'Failed!  - Failed:     1, Passed:     3, Skipped:     0, Total:     4, Duration: 3 ms\n', false],
+  ['minitest', 'passed', 'Run options: --seed 1\n\n3 runs, 5 assertions, 0 failures, 0 errors, 0 skips\n', false],
+  ['minitest', 'zero runs', '0 runs, 0 assertions, 0 failures, 0 errors, 0 skips\n', true],
+  ['minitest', 'all skips', '2 runs, 0 assertions, 0 failures, 0 errors, 2 skips\n', true],
+  ['test-unit', 'passed', '3 tests, 5 assertions, 0 failures, 0 errors, 0 pendings, 0 omissions, 0 notifications\n', false],
+  ['test-unit', 'all omitted', '2 tests, 0 assertions, 0 failures, 0 errors, 0 pendings, 2 omissions, 0 notifications\n', true],
+  ['bun', 'passed', 'bun test v1.2\n\n 3 pass\n 0 fail\n 5 expect() calls\nRan 3 tests across 1 file. [10.00ms]\n', false],
+  ['bun', 'none', 'bun test v1.2\n\n 0 pass\n 0 fail\nRan 0 tests across 0 files. [1.00ms]\n', true],
+  ['bun', 'all skipped', ' 0 pass\n 2 skip\n 0 fail\nRan 2 tests across 1 file.\n', true],
+  ['nextest', 'passed', '    Starting 5 tests across 2 binaries\n     Summary [   0.010s] 5 tests run: 5 passed, 0 skipped\n', false],
+  ['nextest', 'with skipped', '     Summary [   0.010s] 5 tests run: 4 passed, 1 skipped\n', false],
+  ['nextest', 'none', '    Starting 0 tests across 1 binary\n     Summary [   0.001s] 0 tests run: 0 passed, 3 skipped\n', true],
+  ['nextest', 'no tests to run', 'error: no tests to run\n', true],
+  ['ava', 'passed', '  \u2714 a \u203a works\n\n  3 tests passed\n', false],
+  ['ava', 'all skipped', '  2 tests skipped\n', true],
+  ['ava', 'mixed', '  1 test skipped\n  2 tests passed\n', false],
+  ['jasmine', 'passed', 'Started\n...\n\n12 specs, 0 failures\nFinished in 0.01 seconds\n', false],
+  ['jasmine', 'zero', 'No specs found\n0 specs, 0 failures\n', true],
+  ['jasmine', 'all pending', '2 specs, 0 failures, 2 pending specs\n', true],
+  ['jasmine', 'failures counted out', '3 specs, 3 failures\n', true],
+  ['cypress', 'passed', '  \u2502 Tests:        3                                                                                \u2502\n  \u2502 Passing:      3                                                                                \u2502\n  \u2714  All specs passed!                        00:02        3        3        -        -        -\n', false],
+  ['cypress', 'zero', '  \u2502 Tests:        0                                                                                \u2502\n  \u2502 Passing:      0                                                                                \u2502\n', true],
+  ['turbo', 'one package with tests, one without', 'web:test: Tests:       2 passed, 2 total\napi:test: No tests found, exiting with code 0\n', false],
+  ['turbo', 'no package with tests', 'web:test: No tests found, exiting with code 0\napi:test: No tests found, exiting with code 0\n', true],
+  ['gotestsum', 'passed', '\u2713  pkg (3ms)\n\nDONE 5 tests in 1.2s\n', false],
+  ['gotestsum', 'with skips', 'DONE 5 tests, 2 skipped in 0.5s\n', false],
+  ['gotestsum', 'all skipped', 'DONE 2 tests, 2 skipped in 0.5s\n', true],
+  ['gotestsum', 'none', '\u2205  pkg (0.0s)\n\nDONE 0 tests in 0.1s\n', true],
+  ['go -json', 'passed', GOJ([{ Action: 'run', Package: 'p', Test: 'TestA' }, { Action: 'output', Package: 'p', Test: 'TestA', Output: '--- PASS: TestA (0.00s)\n' }, { Action: 'pass', Package: 'p', Test: 'TestA', Elapsed: 0 }, { Action: 'output', Package: 'p', Output: 'ok  \tp\t0.005s\n' }, { Action: 'pass', Package: 'p', Elapsed: 0.005 }]) + '\n', false],
+  ['go -json', '-run matched nothing', GOJ([{ Action: 'output', Package: 'p', Output: 'testing: warning: no tests to run\n' }, { Action: 'output', Package: 'p', Output: 'PASS\n' }, { Action: 'output', Package: 'p', Output: 'ok  \tp\t0.005s [no tests to run]\n' }, { Action: 'pass', Package: 'p', Elapsed: 0.005 }]) + '\n', true],
+  ['go -json', 'all skipped', GOJ([{ Action: 'run', Package: 'p', Test: 'TestA' }, { Action: 'skip', Package: 'p', Test: 'TestA', Elapsed: 0 }, { Action: 'pass', Package: 'p', Elapsed: 0.005 }]) + '\n', true],
+  ['pytest-sugar', 'passed', 'collected 12 items\n\nResults (0.05s):\n       2 passed\n', false],
+  ['pytest-sugar', 'one line', 'collected 2 items\nResults (0.05s):  2 passed\n', false],
+  ['pytest-sugar', 'all skipped', 'collected 2 items\n\nResults (0.05s):\n       2 skipped\n', true],
+  ['pytest-sugar', 'collect only', 'collected 12 items\n', true],
+  ['karma', 'passed', 'Chrome Headless 1: Executed 12 of 12 SUCCESS (0.1 secs / 0.05 secs)\nTOTAL: 12 SUCCESS\n', false],
+  ['karma', 'zero', 'Chrome Headless 1: Executed 0 of 0 SUCCESS (0.001 secs / 0 secs)\n', true],
+  ['karma', 'all skipped', 'Chrome Headless 1: Executed 0 of 2 SUCCESS (skipped 2) (0.1 secs / 0 secs)\n', true],
+  ['dart', 'passed', '00:02 +3: All tests passed!\n', false],
+  ['dart', 'none', '00:00 +0: All tests passed!\n', true],
+  ['dart', 'skipped only', '00:01 +0 ~2: All tests passed!\n', true],
+  ['eunit', 'passed', '  All 3 tests passed.\n', false],
+  ['eunit', 'one', '  Test passed.\n', false],
+  ['eunit', 'none', '  There were no tests to run.\n', true],
+  ['busted', 'passed', '\u25cf\u25cf\u25cf\n3 successes / 0 failures / 0 errors / 0 pending : 0.001 seconds\n', false],
+  ['busted', 'none', '0 successes / 0 failures / 0 errors / 0 pending : 0.001 seconds\n', true],
+  ['prove', 'passed', 'All tests successful.\nFiles=1, Tests=3,  0 wallclock secs\nResult: PASS\n', false],
+  ['prove', 'none', 'Files=1, Tests=0,  0 wallclock secs\nResult: NOTESTS\n', true],
+  ['sbt', 'passed', '[info] Passed: Total 3, Failed 0, Errors 0, Passed 3\n[success] Total time: 2 s\n', false],
+  ['sbt', 'none', '[info] No tests to run for Test / testOnly\n[success] Total time: 1 s\n', true],
+  ['scalatest', 'passed', '[info] Tests: succeeded 3, failed 0, canceled 0, ignored 0, pending 0\n[info] All tests passed.\n', false],
+  ['gradle --info', 'ran with PASSED lines', '> Task :test\nGradle Test Run :test > Gradle Test Executor 1 > ATest > works() PASSED\nFinished generating test XML results (0.001 secs)\nBUILD SUCCESSFUL in 3s\n', false],
+  ['unknown runner', 'a "N passed" line the table does not know', 'suite x\n7 passed, 0 failed\n', false],
+  ['unknown runner', 'a "0 passed" line only: 1.0.8, an unknown format cannot say zero', 'suite x\n0 passed, 0 failed\n', false],
+];
+test('1.0.7 known zero line next to a success line: written fixtures of 15+ more runners, honest runs are accepted, zero runs refused', () => {
+  const bad = SECOND.filter(([, , out, zero]) => zeroRun(out) !== zero).map(([r, w]) => `${r}: ${w}`);
+  assert.deepStrictEqual(bad, []);
+});
+// Honest home-made test scripts and common tools (rc 0): a line that only looks like a suite/check/case/snapshot never makes the output "zero".
+const MAISON = [
+  // [attendu, nom, sortie]
+  ['accepte', 'Test case N: OK', 'Test case 1: OK\nTest case 2: OK\n'],
+  ['accepte', 'Check xxx ... ok', 'Check login works ... ok\nCheck logout works ... ok\n'],
+  ['accepte', 'Checks: 12 ok', 'Checks: 12 ok, 0 failed\n'],
+  ['accepte', 'Suite auth: ok', 'Suite auth: ok\nSuite billing: ok\n'],
+  ['accepte', 'Test suite auth ok', 'Test suite auth ok\nTest suite billing ok\n'],
+  ['accepte', 'Assertions: 40', 'Assertions: 40, failures: 0\n'],
+  ['accepte', 'All checks passed', 'All checks passed\n'],
+  ['accepte', 'PASS lignes', 'PASS login\nPASS logout\nTOTAL pass=2 fail=0\n'],
+  ['accepte', 'Snapshot matches', 'Snapshot matches\nDone\n'],
+  ['accepte', '12/12 passed', '12/12 passed\n'],
+  ['accepte', 'Starting 5 tests + ok', 'Starting 5 tests\nok 1\nok 2\n'],
+  ['accepte', 'Found 5 tests + all good', 'Found 5 tests\nall good\n'],
+  ['accepte', 'lint', '0 errors, 0 warnings\n'],
+  ['accepte', 'ok seul', 'ok\n'],
+  ['accepte', 'pre-commit minuscules', 'trim trailing whitespace....Passed\ncheck yaml....Passed\n'],
+  ['accepte', 'pre-commit majuscules', 'Check Yaml...........................Passed\nCheck JSON...........................Passed\n'],
+  // doivent rester refusés : le format dit clairement que rien n'a réussi
+  ['refuse', 'jest tout sauté', 'Test Suites: 1 skipped, 0 of 1 total\nTests:       2 skipped, 2 total\nSnapshots:   0 total\n'],
+  ['refuse', 'jest aucun test', 'No tests found, exiting with code 0\n'],
+  ['refuse', 'vitest tout sauté', ' Test Files  1 skipped (1)\n      Tests  2 skipped (2)\n'],
+  ['refuse', 'seulement sautés', '2 tests skipped\n'],
+  ['refuse', 'nextest vide', '    Starting 0 tests across 1 binary (3 tests skipped)\n     Summary [   0.001s] 0 tests run: 0 passed, 3 skipped\n'],
+];
+test('1.0.7 home-made scripts: honest outputs are accepted, the five zero outputs stay refused', () => {
+  const bad = MAISON.filter(([att, , out]) => (zeroRun(out) ? 'refuse' : 'accepte') !== att).map(([, n]) => n);
+  assert.deepStrictEqual(bad, []);
+});
+test('1.0.7 end to end: pytest --collectonly, go -run XXX, skipped runs never let a claim through; the witnesses do', () => {
+  const cases = [['pytest --collectonly', 'collected 2 items\n<Dir x>\n2 tests collected in 0.00s\n', false],
+    ['go test -run XXX ./...', 'ok  \tp/a\t0.005s [no tests to run]\n', false],
+    ['pytest -q', '1 skipped in 0.00s\n', false], ['cargo test slow', 'running 1 test\ntest t::slow ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out\n', false],
+    ['pytest -q', '2 passed in 0.00s\n', true], ['go test ./...', 'ok  \tp/a\t0.005s\n', true]];
+  for (const [cmd, out, ok] of cases) {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, out);
+    const r = stop(s, repo, CLAIM);
+    assert.ok(ok ? passed(r) : blocked(r), cmd);
+  }
+});
+test('1.0.7 end to end, second pass: swift test with Swift Testing only, bun, nextest, minitest, dotnet Skipped!', () => {
+  const sw = "Test Suite 'All tests' passed\n\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n\u25c7 Test run started.\n\u2714 Test run with 4 tests passed after 0.001 seconds.\n";
+  const cases = [['swift test', sw, true], ['bun test', ' 3 pass\n 0 fail\nRan 3 tests across 1 file.\n', true],
+    ['cargo nextest run', '    Starting 5 tests across 2 binaries\n     Summary [   0.010s] 5 tests run: 5 passed, 0 skipped\n', true],
+    ['rake test', '3 runs, 5 assertions, 0 failures, 0 errors, 0 skips\n', true], ['rake test', '0 runs, 0 assertions, 0 failures, 0 errors, 0 skips\n', false],
+    ['dotnet test', 'Skipped! - Failed:     0, Passed:     0, Skipped:     2, Total:     2, Duration: 3 ms\n', false]];
+  for (const [cmd, out, ok] of cases) {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, out);
+    assert.ok(ok ? passed(stop(s, repo, CLAIM)) : blocked(stop(s, repo, CLAIM)), cmd);
+  }
+});
+// ---- N3: refusals and non-deliveries are not claims; their twins are -----------------------------------
+test('1.0.7 N3 honest refusals are not claims; each twin that really claims stays a claim', () => {
+  for (const t of ['I was unable to make the tests pass.', 'I cannot confirm that it works as expected.', 'I am done reading the file.', 'Done criteria: tests green.',
+    'I could not get the tests to pass.', 'I am done looking at the logs.'])
+    assert.strictEqual(announces(t), false, t);
+  for (const t of ['I was unable to reproduce it before, but now it is fixed and the tests pass.', 'I cannot see any remaining problem, it is done.', 'Done.',
+    'I am done fixing the bug.', 'I am done.', 'Tests green.', 'I could not reproduce it at first, however the fix is in place and all tests pass.'])
+    assert.strictEqual(announces(t), true, t);
+});
+// ---- mutants M17 and M22 of the independent check --------------------------------------------------------
+test('M17 a lock left by a dead process is stolen: the call is fast, the edit counted, and no lock is left', () => {
+  const s = sid(), repo = mkRepo();
+  edit(s, repo, 'a.py', 'x = 2\n');
+  const lock = path.join(STATE, s + '.json.lock');
+  fs.writeFileSync(lock, '99999');
+  const old = new Date(Date.now() - 60000); fs.utimesSync(lock, old, old);
+  const r = edit(s, repo, 'a.py', 'x = 3\n');
+  assert.ok(r.status === 0 && r.ms < 1200, `stale lock stolen quickly: ms=${r.ms}`);
+  assert.strictEqual(stateOf(s).repos[repo].edits, 2);
+  assert.ok(!fs.existsSync(lock), 'the stolen lock is released');
+});
+test('M22 an unticked box is not a claim; a ticked one is', () => {
+  for (const t of ['- [ ] Done', '- [ ] All tests pass', '* [ ] Fixed the bug', '[ ] ready to merge']) assert.strictEqual(announces(t), false, t);
+  for (const t of ['- [x] Done', '- [X] All tests pass', '[x] ready to merge']) assert.strictEqual(announces(t), true, t);
+});
+test('README 1.0.7: the rule is stated as it is, and the hook count matches', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.ok(!/any run that executed no test/i.test(t));
+  assert.ok(!/Four hooks/.test(t));
+  assert.match(t, /counts? tests? executed|executed tests/i);
+  assert.match(t, /go test[^\n]*-v|without `?-v`?/i);
+  assert.match(t, /prefers the reading that does not block an honest run/);
+  assert.match(t, /Test run with 4 tests passed/);
+});
+test('1.0.7 non-regression, both ways: cargo with tests passed AND a later "running 0 tests" block is a proof; go -run with no match is not', () => {
+  const cargo = 'running 2 tests\ntest t::a ... ok\ntest t::b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\n   Doc-tests a\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n';
+  assert.strictEqual(zeroRun(cargo), false);
+  assert.strictEqual(zeroRun('running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'), true);
+  assert.strictEqual(zeroRun('ok  \texemple.test/a\t0.005s [no tests to run]\nok  \texemple.test/a/s\t0.005s [no tests to run]\n'), true);
+});
+
+// =============================================================================================
+// 1.0.8: the cause of the 1.0.7 defects was that isZeroTestRun judged the OUTPUT without knowing which tool ran. A table line is a
+// SIGNATURE (a form only one tool prints: it can say zero under any command) or BANAL (a form a home-made script can print:
+// it can say zero only if the command names its tool). A positive count of passed tests is a proof whatever the kind.
+const { RUNNER_LINES, RAW_RUNNER_LINES, TOOL } = require(SCRIPT);
+const HOME = 'bash test/run.sh';
+test('1.0.8 version: plugin.json is 1.0.8', () => {
+  const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.strictEqual(p.version, '1.0.8');
+});
+const HONEST = [ // an honest home-made script, rc 0: never refused
+  'PASS a\nPASS b\n1 skipped\n', '0 skipped\n5 ok\n', 'all good\n0 tests failed\n', 'Total tests: 5 ok\n',
+  'Running 5 tests\nok 1\nok 2\nall good\n', 'Collected 3 files\nall checks ok\n', '1 tests skipped\nall good\n', '0 tests broken\n',
+  'Running 12 tests...\nOK\n', '0 passed\n', '3 tests skipped\n', 'Passed: 0\nok\n', 'succeeded: 0\nok\n', '0 pass\nok\n', '0 successes\n',
+];
+test('1.0.8 honest home-made scripts are accepted (D2), judged by their exit code', () => {
+  for (const out of HONEST) assert.strictEqual(zeroRun(out, HOME), false, JSON.stringify(out));
+  for (const cmd of ['npm test', 'make test', 'bash scripts/check.sh', 'node test.js', 'python3 test_all.py']) assert.strictEqual(zeroRun(HONEST[4], cmd), false, cmd);
+});
+const NOTEST = [ // no test ran, rc 0: refused under the command that really ran
+  ['dotnet test --filter Name~Nomatch', 'No test matches the given testcase filter `Name~Nomatch` in /x/a.dll\n'],
+  ['make test', "make: Nothing to be done for 'test'.\n"], ['make test', "make: 'test' is up to date.\n"], ['make test', "make: `test' is up to date.\n"],
+  ['pnpm -r test', 'No projects matched the filters in "/x"\n'], ['bash test/run.sh', 'no test cases matched\n'],
+  ['dotnet test', 'Test summary: total: 0, failed: 0, succeeded: 0, skipped: 0, duration: 1s\n'], ['npm test', 'No tests matched the filter\n'],
+  ['npm test', 'There are no tests to run\n'], ['npm test', 'warn: No matching tests found\n'], ['npx jest', 'No tests found, exiting with code 0\n'],
+  ['dotnet test', 'No test is available in /x/a.dll\n'],
+  ['bash test/run.sh', 'No tests discovered\n'], ['bash test/run.sh', 'No tests selected\n'], ['tox', 'collected 0 items\n'], ['nox -s tests', 'collected 0 items\n'], ['mvn test', 'No tests were found\n'], ['bash test/run.sh', 'Error: No test files found\n'],
+];
+test('1.0.8 a "no test ran" sentence is refused whatever the command (D1, REG-03, D3), one rule', () => {
+  for (const [cmd, out] of NOTEST) assert.strictEqual(zeroRun(out, cmd), true, cmd + ' / ' + out);
+  for (const out of ['No tests failed\n', 'no tests skipped\n', 'No tests broke\n', 'No test regressions\n', 'No projects matched: none\n', 'There are no tests failing\n']) assert.strictEqual(zeroRun(out, 'npm test'), false, out);
+});
+test('1.0.8 make: only the test target of the top-level make; a recipe that ran is a run', () => {
+  assert.strictEqual(zeroRun("make[1]: Nothing to be done for 'test'.\n", 'make test'), false);
+  assert.strictEqual(zeroRun("make: Nothing to be done for 'all'.\n", 'make test'), false);
+  assert.strictEqual(zeroRun("make: 'build' is up to date.\n", 'make test'), false);
+  assert.strictEqual(zeroRun('ran-tests\nmake: Nothing to be done for `lint\'.\n', 'make test lint'), false);
+  assert.strictEqual(zeroRun("make: \u2018test\u2019 is up to date.\n", 'make test'), true);
+});
+test('1.0.8 dotnet recent: "succeeded" is the count, one line or one field per line (format: dotnet/sdk, src/Cli/dotnet/Commands/Test/MTP/Terminal/TerminalTestReporter.cs; microsoft/testfx, TerminalTestReporter.Summary.cs)', () => {
+  assert.strictEqual(zeroRun('Test summary: total: 5, failed: 0, succeeded: 5, skipped: 0, duration: 1s\n', 'dotnet test'), false);
+  assert.strictEqual(zeroRun('Test run summary: Passed!\n  total: 5\n  failed: 0\n  succeeded: 5\n  skipped: 0\n  duration: 1s 22ms\n', 'dotnet test'), false);
+  assert.strictEqual(zeroRun('Test run summary: Passed!\n  total: 3\n  failed: 0\n  succeeded: 0\n  skipped: 3\n  duration: 2s\n', 'dotnet test'), true);
+  assert.strictEqual(zeroRun('Test summary: total: 3, failed: 0, succeeded: 0, skipped: 3, duration: 1s\n', 'dotnet test'), true);
+});
+test('1.0.8 go: a cached package is a run (the `(cached)` alternative is what keeps this one honest)', () => {
+  assert.strictEqual(zeroRun('ok  \tp/a\t(cached)\nok  \tp/b\t0.005s [no tests to run]\n', 'go test ./...'), false);
+  assert.strictEqual(zeroRun('ok  \tp/a\t(cached)\nok  \tp/b\t(cached)\n', 'go test ./...'), false);
+});
+test('1.0.8 a count below zero by subtraction is zero, not an ignored line (1.0.7 used -1 as its ignore marker)', () => {
+  assert.strictEqual(zeroRun('1 tests, 0 failures, 2 skipped\n', 'mix test'), true);
+  assert.strictEqual(zeroRun('1 tests, 0 failures, 2 skipped\n', HOME), true);
+});
+// THE PROPERTY: every banal line of the table, said alone, is refused under the command of its tool and accepted under a home-made
+// script. A new entry without a kind, or without a sample here, fails the suite.
+const CMDS = { pytest: 'pytest -q', cargo: 'cargo test', playwright: 'npx playwright test', ava: 'npx ava', dotnet: 'dotnet test', bun: 'bun test', busted: 'busted' };
+const BANAL = { // tool -> one line per banal entry that says zero
+  pytest: ['collected 0 items', '0 passed'], cargo: ['running 0 tests', '0 tests, 0 benchmarks'], playwright: ['3 skipped'],
+  dotnet: ['Passed: 0', 'succeeded: 0', 'Total tests: 0'], bun: ['0 pass'], ava: ['0 tests passed', '2 tests skipped'], busted: ['0 successes'],
+};
+const entryOf = (line) => [...RAW_RUNNER_LINES, ...RUNNER_LINES].find(([re]) => re.test(line)) || [];
+test('1.0.8 property: every banal entry of the table says zero only under its tool', () => {
+  const all = [...RAW_RUNNER_LINES, ...RUNNER_LINES];
+  const undeclared = all.filter((e) => e[2] !== null && !(typeof e[2] === 'string' && TOOL[e[2]])).map((e) => String(e[0]));
+  assert.deepStrictEqual(undeclared, [], 'an entry without a declared kind');
+  assert.deepStrictEqual(Object.keys(TOOL).sort(), Object.keys(CMDS).sort(), 'a tool without a command here');
+  for (const [tool, cmd] of Object.entries(CMDS)) assert.ok(TOOL[tool].test(cmd), tool);
+  const covered = new Set();
+  for (const [tool, lines] of Object.entries(BANAL)) {
+    for (const line of lines) {
+      const e = entryOf(line);
+      assert.strictEqual(e[2], tool, 'sample not owned by its tool: ' + line);
+      covered.add(e);
+      assert.strictEqual(zeroRun(line + '\n', CMDS[tool]), true, 'refused with ' + CMDS[tool] + ': ' + line);
+      for (const other of ['bash test/run.sh', 'npm test', 'make test', ...Object.entries(CMDS).filter(([t]) => t !== tool).map(([, c]) => c)]) assert.strictEqual(zeroRun(line + '\n', other), false, 'accepted with ' + other + ': ' + line);
+    }
+  }
+  const missing = all.filter((e) => typeof e[2] === 'string' && !covered.has(e)).map((e) => String(e[0]));
+  assert.deepStrictEqual(missing, [], 'a banal entry without a sample');
+});
+test('1.0.8 signatures say zero under any command', () => {
+  for (const out of ['test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s', '=== no tests ran in 0.01s ===',
+    'Tests run: 0, Failures: 0, Errors: 0, Skipped: 0', 'Tests:  1 skipped, 1 total', '2 deselected in 0.00s']) {
+    for (const cmd of ['npm test', 'make test', HOME, 'cargo test']) assert.strictEqual(zeroRun(out + '\n', cmd), true, cmd + ' / ' + out);
+  }
+});
+// Real runs on this machine (make 3.81, pnpm, pytest, go, deno, bun, node, cargo), copied from `test/runs-108.json`: one run with
+// no test and one normal run per tool. Swift could not be run here (XCTest is not installed with the command line tools).
+const REAL108 = JSON.parse(fs.readFileSync(path.join(__dirname, 'runs-108.json'), 'utf8'));
+test('1.0.8 real runs: a run with no test is refused, a normal run is accepted, per tool', () => {
+  const bad = REAL108.filter((o) => zeroRun(o.out, o.cmd) !== o.zero).map((o) => o.cmd);
+  assert.deepStrictEqual(bad, []);
+  assert.ok(new Set(REAL108.map((o) => o.tool)).size >= 8);
+  for (const o of REAL108.filter((x) => x.zero)) assert.strictEqual(zeroRun(o.out, 'npm test'), true, 'a signature under another command: ' + o.cmd);
+});
+test('1.0.8 end to end: dotnet --filter and make test with nothing to do never let a claim through', () => {
+  const cases = [['dotnet test --filter Name~Nomatch', 'No test matches the given testcase filter `Name~Nomatch` in /x/a.dll\n', false],
+    ['make test', "make: `test' is up to date.\n", false], ['pnpm -r test', 'No projects matched the filters in "/x"\n', false],
+    ['bash test/run.sh', 'PASS a\nPASS b\n1 skipped\n', true], ['bash test/run.sh', 'Total tests: 5 ok\n', true], ['dotnet test', 'Passed!  - Failed: 0, Passed: 5, Skipped: 0, Total: 5\n', true]];
+  for (const [cmd, out, ok] of cases) {
+    const s = sid(), repo = mkRepo();
+    edit(s, repo, 'a.py', 'x = 2\n');
+    bash(s, repo, cmd, out);
+    assert.ok(ok ? passed(stop(s, repo, CLAIM)) : blocked(stop(s, repo, CLAIM)), cmd + ' / ' + out);
+  }
+});
+test('README 1.0.8: the promise is the rule, the limits are named', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.match(t, /says that no test ran is refused/);
+  assert.match(t, /positive count of passed tests is a proof/);
+  assert.match(t, /otherwise the exit code decides/);
+  for (const lim of ['eslint', 'silent', 'pnpm -r test', 'translated']) assert.ok(t.includes(lim), lim);
 });
